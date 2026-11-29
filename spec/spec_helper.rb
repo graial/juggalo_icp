@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "../lib/ruby_wasm_ic_rack"
+require_relative "../lib/juggalo_icp"
 
 RSpec.configure do |config|
   config.disable_monkey_patching!

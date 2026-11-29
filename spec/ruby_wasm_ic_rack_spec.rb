@@ -24,7 +24,7 @@ RSpec.describe RubyWasmIcRack do
   end
 
   it "names no standard library, no C extension and no Encoding constant" do
-    source = File.read(File.expand_path("../lib/ruby_wasm_ic_rack.rb", __dir__))
+    source = File.read(File.expand_path("../lib/juggalo_icp.rb", __dir__))
     expect(source.lines.grep(/^\s*require /)).to be_empty
     expect(source.lines.reject { |l| l.strip.start_with?("#") }.join).not_to include("Encoding")
   end

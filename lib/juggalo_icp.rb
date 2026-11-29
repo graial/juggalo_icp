@@ -1,4 +1,4 @@
-# ruby_wasm_ic_rack: serves a Rack app (anything answering call(env) with
+# juggalo_icp: serves a Rack app (anything answering call(env) with
 # [status, headers, body]) from the IC HTTP gateway's two methods, in a Ruby
 # canister packed by ruby_wasm_builder. Pure Ruby with no dependency, the same
 # on the `minimal` and `full` Builds: it names no standard library, no C
@@ -22,7 +22,7 @@
 # 443 otherwise, since a public gateway listens there and nowhere else. A client's x-forwarded-* is passed
 # on as HTTP_X_FORWARDED_* but never read, because the gateway's cache keys on
 # authority, path and query only.
-require_relative "ruby_wasm_ic_rack/version"
+require_relative "juggalo_icp/version"
 
 module RubyWasmIcRack
   SAFE = %w[GET HEAD OPTIONS].freeze

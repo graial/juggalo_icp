@@ -1,4 +1,4 @@
-# ruby_wasm_ic_rack
+# juggalo_icp
 
 Serve a [Rack](https://github.com/rack/rack) app from a Ruby canister on the
 Internet Computer, through the IC HTTP gateway. For canisters packed by
@@ -14,14 +14,14 @@ A canister has no `bundle install`. Carry the gem's files in your Application,
 as you carry Rack:
 
 ```bash
-gem fetch ruby_wasm_ic_rack && gem unpack ruby_wasm_ic_rack-*.gem
-cp -r ruby_wasm_ic_rack-*/lib my_app/vendor/ruby_wasm_ic_rack
+gem fetch juggalo_icp && gem unpack juggalo_icp-*.gem
+cp -r juggalo_icp-*/lib my_app/vendor/juggalo_icp
 ```
 
 ```ruby
 # app.rb
-$LOAD_PATH.unshift(File.join(__dir__, "vendor/ruby_wasm_ic_rack"))
-require "ruby_wasm_ic_rack"
+$LOAD_PATH.unshift(File.join(__dir__, "vendor/juggalo_icp"))
+require "juggalo_icp"
 ```
 
 To move to a newer version, unpack it and copy its `lib/` again.
@@ -106,7 +106,7 @@ def http_request_update(req) = RubyWasmIcRack.update(APP, req)
 Rack and Roda need four libraries `minimal` lacks: `Encoding::UTF_8` and its
 two siblings, `date` (only because `time` requires it), `strscan` and
 `stringio`. The [`ic_minimal`](../ic_minimal) gem carries pure-Ruby stand-ins
-for them, for a `minimal` canister only. `ruby_wasm_ic_rack` itself needs none of them.
+for them, for a `minimal` canister only. `juggalo_icp` itself needs none of them.
 
 Carry only the files of Rack your routes load, and check every carried file's
 magic comment: `minimal` knows only `utf-8`, `us-ascii` and `ascii-8bit` by
@@ -132,7 +132,7 @@ bundle exec rake        # the specs, on MRI, with no canister
 The specs build envs and responses from gateway records on MRI. What only a
 canister behind a real gateway can show is played by
 [ruby_wasm_builder](https://gitlab.com/phrug/ruby_wasm_builder)'s suite,
-`spec/gems/ruby_wasm_ic_rack_spec.rb`. That spec installs the published gem
+`spec/gems/juggalo_icp_spec.rb`. That spec installs the published gem
 and plays the 0.7.0 `rack_adapter` and `roda_on_minimal` Scripts with its
 `lib/` in place of the Challenges' own copies.
 
