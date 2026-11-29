@@ -61,10 +61,27 @@ def http_request_update(req) = RubyWasmIcRack.update(APP, req)
 
 ## What it does
 
-- **The env:** `REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`, `SERVER_NAME`
-  (from `host`), `SERVER_PORT` 443, `rack.url_scheme` `https`, every header as
-  `HTTP_*` (`CONTENT_TYPE` and `CONTENT_LENGTH` as Rack names them), a repeated
-  header joined with `, `, and `rack.input` over the body.
+- **The env:** `REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`, every header as
+  `HTTP_*` (`CONTENT_TYPE` as Rack names it), a repeated header joined with
+  `, `, and `rack.input` over the body. The rest is built from what the
+  gateway actually hands the canister, not from what a client could write:
+  - `CONTENT_LENGTH` is the body's size in bytes, whatever `content-length`
+    the client sent or didn't send. A body arrives whole, and the gateway
+    passes `content-length` on only if the client set it. It's unset for an
+    empty body.
+  - `SERVER_NAME`, `SERVER_PORT` and `rack.url_scheme` come from `host`.
+    `localhost`, `*.localhost` and loopback (`127.0.0.1`, `[::1]`) give
+    `http` on the port written there, so `<id>.localhost:8000` builds full
+    URLs that work locally. Any other host gives `https` on 443.
+    `x-forwarded-proto` and `x-forwarded-port` are never read: no gateway
+    sets them, and the gateway's cache doesn't key on them.
+  - `REMOTE_ADDR` is `0.0.0.0`. No client address reaches a canister.
+- **Client-written headers.** The gateway passes the client's headers on
+  unchanged, and adds no `x-forwarded-for`, `x-real-ip` or `forwarded`
+  of its own. If one arrives, the client wrote it. They reach the app as
+  `HTTP_*`, unchecked, so `request.remote_ip` in Rails (which prefers
+  `X-Forwarded-For`) is whatever the client says, or `0.0.0.0`. Don't key a
+  rate limit or an audit trail on it.
 - **The response:** a header whose value is an Array, or lines joined by
   `"\n"` (Rack 3), goes out as one header each, so two `set-cookie` headers
   arrive as two. The body is joined and closed.
@@ -107,9 +124,16 @@ traps the install. Change that word to `ascii-8bit`.
 
 ## Development
 
-The gem lives in the ruby_wasm_builder repository, `gems/ruby_wasm_ic_rack/`. Its specs
-are in that repository's `spec/gems/`, and run with the builder's suite
-(`bundle exec rspec`), including the 0.7.0 `rack_adapter` and `roda_on_minimal`
-Scripts played with this gem's files in place of the Challenges' own copies.
+```bash
+bundle install
+bundle exec rake        # the specs, on MRI, with no canister
+```
+
+The specs build envs and responses from gateway records on MRI. What only a
+canister behind a real gateway can show is played by
+[ruby_wasm_builder](https://gitlab.com/phrug/ruby_wasm_builder)'s suite,
+`spec/gems/ruby_wasm_ic_rack_spec.rb`. That spec installs the published gem
+and plays the 0.7.0 `rack_adapter` and `roda_on_minimal` Scripts with its
+`lib/` in place of the Challenges' own copies.
 
 MIT licensed.

@@ -13,11 +13,24 @@
 # http_request_update. An app whose GET writes says so with the response
 # header `x-ic-upgrade`, and the query upgrades that too; the header is never
 # sent on.
+#
+# The env is built from what the gateway hands over and nothing it doesn't
+# vouch for (0.2.0). CONTENT_LENGTH is the body's own size, never a client's
+# header. REMOTE_ADDR is "0.0.0.0", since no client address reaches a
+# canister. The scheme and port come from `host` alone: http on the port
+# written there (80 if none) for localhost, *.localhost and loopback; https on
+# 443 otherwise, since a public gateway listens there and nowhere else. A client's x-forwarded-* is passed
+# on as HTTP_X_FORWARDED_* but never read, because the gateway's cache keys on
+# authority, path and query only.
 require_relative "ruby_wasm_ic_rack/version"
 
 module RubyWasmIcRack
   SAFE = %w[GET HEAD OPTIONS].freeze
   UPGRADE = "x-ic-upgrade"
+  # No client address reaches a canister: a valid address, trusted by no proxy
+  # list, that reads as unknown.
+  REMOTE_ADDR = "0.0.0.0"
+  LOOPBACK = %w[localhost 127.0.0.1 [::1]].freeze
 
   # rack.input over the body's bytes: what Rack 3 asks of an input stream.
   class Input
@@ -62,25 +75,53 @@ module RubyWasmIcRack
 
   def env(req)
     path, query = req[:url].split("?", 2)
-    host = header(req, "host").to_s
+    name, port = authority(header(req, "host").to_s)
+    local = local?(name)
+    scheme = local ? "http" : "https"
+    body = req[:body]
     env = {
       "REQUEST_METHOD" => req[:method],
       "SCRIPT_NAME" => "",
       "PATH_INFO" => path.to_s.empty? ? "/" : path,
       "QUERY_STRING" => query.to_s,
-      "SERVER_NAME" => host.split(":").first.to_s,
-      "SERVER_PORT" => "443",
+      "SERVER_NAME" => name,
+      "SERVER_PORT" => local ? port || "80" : "443",
       "SERVER_PROTOCOL" => "HTTP/1.1",
-      "rack.url_scheme" => "https",
-      "rack.input" => input(req[:body]),
+      "REMOTE_ADDR" => REMOTE_ADDR,
+      "rack.url_scheme" => scheme,
+      "rack.input" => input(body),
       "rack.errors" => $stderr
     }
-    req[:headers].each do |name, value|
-      key = name.upcase.tr("-", "_")
-      key = "HTTP_#{key}" unless %w[CONTENT_TYPE CONTENT_LENGTH].include?(key)
+    req[:headers].each do |hname, value|
+      key = hname.upcase.tr("-", "_")
+      next if key == "CONTENT_LENGTH" # the body's bytes say, below
+
+      key = "HTTP_#{key}" unless key == "CONTENT_TYPE"
       env[key] = env.key?(key) ? "#{env[key]}, #{value}" : value
     end
+    env["CONTENT_LENGTH"] = body.bytesize.to_s unless body.empty?
     env
+  end
+
+  # The name and the port (nil if none, or not digits) written in a `host`
+  # header. An IPv6 address keeps its brackets.
+  def authority(host)
+    if host.start_with?("[")
+      close = host.index("]") || (host.length - 1)
+      name = host[0..close]
+      rest = host[(close + 1)..].to_s
+      port = rest.start_with?(":") ? rest[1..] : nil
+    else
+      name, port = host.split(":", 2)
+    end
+    port = nil unless port && !port.empty? && port.each_char.all? { |c| c >= "0" && c <= "9" }
+    [name.to_s, port]
+  end
+
+  # A gateway on this machine (PocketIC's, or a local network's) speaks http.
+  def local?(name)
+    name = name.downcase
+    LOOPBACK.include?(name) || name.end_with?(".localhost")
   end
 
   def header(req, name) = req[:headers].find { |n, _| n.downcase == name }&.last
