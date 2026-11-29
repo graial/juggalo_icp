@@ -1,5 +1,12 @@
 # juggalo_icp
 
+This rack-based gem is being evolved into a production server designed and 
+optimized for the Internet Computer on-chain runtime.
+
+check it out in action via Philippine Ruby Users' Group's quickstarts:
+Roda - https://gitlab.com/phrug/phrug-icp-demo
+Rails - https://gitlab.com/phrug/phrug-icp-demo-rails
+
 Serve a [Rack](https://github.com/rack/rack) app from a Ruby canister on the
 Internet Computer, through the IC HTTP gateway. For canisters packed by
 [ruby_wasm_builder](https://gitlab.com/phrug/ruby_wasm_builder) from 0.7.0.
