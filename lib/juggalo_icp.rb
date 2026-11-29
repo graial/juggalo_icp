@@ -3,7 +3,7 @@
 # canister packed by ruby_wasm_builder. Pure Ruby with no dependency, the same
 # on the `minimal` and `full` Builds: it names no standard library, no C
 # extension and no Encoding constant. rack.input is a small reader of its own
-# unless the Application redefines RubyWasmIcRack.input (a StringIO, say).
+# unless the Application redefines JuggaloIcp.input (a StringIO, say).
 #
 # Taken from the builder's 0.7.0 Challenges (rack_adapter, roda_on_minimal),
 # which keep their own copies; this gem moves on its own versions.
@@ -24,7 +24,7 @@
 # authority, path and query only.
 require_relative "juggalo_icp/version"
 
-module RubyWasmIcRack
+module JuggaloIcp
   SAFE = %w[GET HEAD OPTIONS].freeze
   UPGRADE = "x-ic-upgrade"
   # No client address reaches a canister: a valid address, trusted by no proxy

@@ -2,7 +2,7 @@ require File.expand_path('lib/juggalo_icp/version', __dir__)
 
 Gem::Specification.new do |spec|
   spec.name                  = 'juggalo_icp'
-  spec.version               = RubyWasmIcRack::VERSION
+  spec.version               = JuggaloIcp::VERSION
   spec.authors               = ['graial']
   spec.email                 = ['graial@paglalayag.net']
   spec.summary               = 'Run rack and roda on the ruby.wasm build for IC!'

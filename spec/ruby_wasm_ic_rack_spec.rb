@@ -5,7 +5,7 @@
 # (PocketIC's, then a local network's) is played by ruby_wasm_builder's
 # Challenges.
 
-RSpec.describe RubyWasmIcRack do
+RSpec.describe JuggaloIcp do
   # A gateway request record as the canister receives it.
   def req(method: "GET", url: "/", headers: [["host", "aaaaa-aa.icp0.io"]], body: "".b)
     { method: method, url: url, headers: headers, body: body.b }

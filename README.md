@@ -55,8 +55,8 @@ Then hand both to your app:
 # app.rb
 APP = ->(env) { [200, { "content-type" => "text/plain" }, ["hello from #{env['PATH_INFO']}"]] }
 
-def http_request(req) = RubyWasmIcRack.query(APP, req)
-def http_request_update(req) = RubyWasmIcRack.update(APP, req)
+def http_request(req) = JuggaloIcp.query(APP, req)
+def http_request_update(req) = JuggaloIcp.update(APP, req)
 ```
 
 ## What it does
@@ -86,17 +86,17 @@ def http_request_update(req) = RubyWasmIcRack.update(APP, req)
   `"\n"` (Rack 3), goes out as one header each, so two `set-cookie` headers
   arrive as two. The body is joined and closed.
 - **Upgrades.** The gateway calls `http_request` as a query, and a query keeps
-  nothing it writes. So `RubyWasmIcRack.query` answers only `GET`, `HEAD` and `OPTIONS`
+  nothing it writes. So `JuggaloIcp.query` answers only `GET`, `HEAD` and `OPTIONS`
   and asks the gateway to upgrade everything else, which then calls
   `http_request_update` through consensus. A `GET` that writes says so with the
   response header `x-ic-upgrade` (any value); the query upgrades it, and the
   header is never sent on.
 - **`rack.input`** is a small reader of its own (`read`, `gets`, `each`,
   `rewind`). For a `StringIO`, as Rack's own servers give, redefine
-  `RubyWasmIcRack.input`:
+  `JuggaloIcp.input`:
 
   ```ruby
-  module RubyWasmIcRack
+  module JuggaloIcp
     def self.input(bytes) = StringIO.new(bytes.b)
   end
   ```
