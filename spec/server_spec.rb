@@ -1,0 +1,262 @@
+# frozen_string_literal: true
+
+require "tmpdir"
+require "openssl"
+require "stringio"
+require_relative "../lib/juggalo_icp/server"
+
+# The Server on MRI, with no canister: a rackup file in a temporary root.
+RSpec.describe JuggaloIcp::Server do
+  around do |example|
+    Dir.mktmpdir("juggalo") do |root|
+      @root = root
+      example.run
+    end
+  end
+
+  before do
+    JuggaloIcp.handlers.clear
+    @log = StringIO.new
+    @stdout = $stdout
+    $stdout = @log
+  end
+
+  after { $stdout = @stdout }
+
+  def rackup(source, name = "config.ru") = File.write(File.join(@root, name), source)
+  def logged = @log.string.lines.map(&:chomp)
+  def req(method: "GET", url: "/", headers: [%w[host aaaaa-aa.icp0.io]]) = { method:, url:, headers:, body: "".b }
+
+  def boot(settings: {}, root: @root, &block) = described_class.boot(root:, settings:, &block)
+
+  HELLO = %(run ->(env) { [200, { "content-type" => "text/plain" }, ["hi \#{env['ic.call']} \#{env['HTTP_HOST']}"]] }\n)
+
+  describe ".boot" do
+    it "builds the app from config.ru, warms it up, and reports nil" do
+      rackup(HELLO)
+      seen = :unset
+      server = boot { |error| seen = error }
+      expect(server.state).to eq(:booted)
+      expect(seen).to be_nil
+      expect(server.query(req)[:body]).to eq("hi query aaaaa-aa.icp0.io")
+      expect(logged).to include("juggalo warm-up GET / 200")
+      expect(logged.grep(/\Ajuggalo boot (rack|app|warm_up|total) \d+\z/).size).to eq(4)
+    end
+
+    it "sends the Warm-up Request as a query to localhost" do
+      rackup(%(run ->(env) { $warm = env.values_at("ic.call", "HTTP_HOST", "rack.url_scheme"); [200, {}, []] }\n))
+      boot
+      expect($warm).to eq(%w[query localhost http])
+    end
+
+    it "writes each log line in one write" do
+      rackup(HELLO)
+      writes = []
+      allow(@log).to receive(:write) { |s| writes << s }
+      boot
+      expect(writes).to all(start_with("juggalo ").and(end_with("\n")))
+      expect(writes.map { |w| w.count("\n") }.uniq).to eq([1])
+    end
+
+    it "with no root, answers 503 and refuses, and reports nil" do
+      seen = :unset
+      server = described_class.boot(root: nil) { |error| seen = error }
+      expect(seen).to be_nil
+      expect(server.query(req)).to include(status_code: 503, body: "nothing installed yet\n")
+      expect(server.update(req)[:status_code]).to eq(503)
+      expect { server.call(:visit) }.to raise_error(JuggaloIcp::Refused, "visit: nothing installed yet")
+    end
+
+    it "fails the boot when the rackup file raises, and answers 503 naming the error" do
+      rackup(%(raise NameError, "uninitialized constant Nope\\nmore\"\n))
+      seen = nil
+      server = boot { |error| seen = error }
+      expect(seen).to be_a(NameError)
+      expect(server.state).to eq(:failed)
+      body = server.query(req)[:body]
+      expect(body).to eq("the Installed Application's boot failed: NameError: uninitialized constant Nope " \
+                         "(see icp canister logs)\n")
+      expect { server.call(:visit) }.to raise_error(JuggaloIcp::Refused, /\Avisit: the Installed Application's boot failed: NameError/)
+      expect(logged).to include("juggalo boot failed: NameError: uninitialized constant Nope")
+    end
+
+    it "fails the boot on a missing rackup file, and on a syntax error" do
+      expect(boot.state).to eq(:failed)
+      rackup("run ->(env) {\n")
+      expect(boot.error).to be_a(SyntaxError)
+    end
+
+    it "doesn't fail the boot when the Warm-up Request raises or answers 500" do
+      rackup(%(run ->(env) { raise "boom" }\n))
+      expect(boot.state).to eq(:booted)
+      expect(logged).to include("juggalo warm-up GET / RuntimeError: boom")
+      rackup(%(run ->(env) { [500, {}, []] }\n))
+      seen = :unset
+      expect(boot { |e| seen = e }.state).to eq(:booted)
+      expect(seen).to be_nil
+      expect(logged).to include("juggalo warm-up GET / 500")
+    end
+
+    it "rescues and logs a block that raises" do
+      rackup(HELLO)
+      expect { boot { raise ArgumentError, "bad" } }.not_to raise_error
+      expect(logged).to include("juggalo boot: the block raised ArgumentError: bad")
+    end
+  end
+
+  describe "settings" do
+    it "takes string or symbol keys" do
+      rackup(HELLO, "other.ru")
+      expect(boot(settings: { "rackup" => "other.ru", warm_up: false }).state).to eq(:booted)
+      expect(logged.grep(/warm-up/)).to be_empty
+    end
+
+    it "logs an unknown key and a wrong value, and uses the default" do
+      rackup(HELLO)
+      server = boot(settings: { "port" => 80, "warm_up" => 5 })
+      expect(server.settings["warm_up"]).to eq("/")
+      expect(logged).to include("juggalo settings: unknown key port, ignored",
+                                'juggalo settings: warm_up 5 is not valid; using "/"')
+    end
+
+    it "takes nil for none" do
+      rackup(HELLO)
+      expect(boot(settings: nil).state).to eq(:booted)
+    end
+  end
+
+  describe "a query refused randomness" do
+    before { stub_const("IC::SecureRandomBlocked", Class.new(StandardError)) }
+
+    it "upgrades itself when the refusal escapes the app" do
+      rackup(%(run ->(env) { raise IC::SecureRandomBlocked, "no" }\n))
+      server = boot(settings: { warm_up: false })
+      expect(server.query(req(url: "/tok"))).to eq(JuggaloIcp.upgrade)
+      expect(logged).to include("juggalo upgraded GET /tok: SecureRandomBlocked")
+    end
+
+    it "upgrades itself when Rails caught it and answered 500" do
+      rackup(<<~RU)
+        run ->(env) {
+          begin
+            begin
+              raise IC::SecureRandomBlocked, "no"
+            rescue => e
+              raise ArgumentError, "wrapped"
+            end
+          rescue => e
+            env["action_dispatch.exception"] = e
+          end
+          [500, {}, ["oops"]]
+        }
+      RU
+      expect(boot(settings: { warm_up: false }).query(req)[:upgrade]).to be(true)
+    end
+
+    it "upgrades itself on OpenSSL's refusal, but not on its other errors" do
+      rackup(<<~RU)
+        run ->(env) {
+          raise OpenSSL::PKey::PKeyError, env["PATH_INFO"] == "/q" ? "IC: refused in a query (ADR-0070)" : "bad key"
+        }
+      RU
+      server = boot(settings: { warm_up: false })
+      expect(server.query(req(url: "/q"))[:upgrade]).to be(true)
+      expect { server.query(req(url: "/other")) }.to raise_error(OpenSSL::PKey::PKeyError, "bad key")
+    end
+
+    it "leaves other errors, and a plain 500, alone" do
+      rackup(%(run ->(env) { env["PATH_INFO"] == "/500" ? [500, {}, ["x"]] : raise("boom") }\n))
+      server = boot(settings: { warm_up: false })
+      expect(server.query(req(url: "/500"))[:status_code]).to eq(500)
+      expect { server.query(req) }.to raise_error(RuntimeError, "boom")
+    end
+  end
+
+  describe "#call, the Declared Methods" do
+    before { rackup(HELLO) }
+
+    it "hands arguments to the Handler and its value back" do
+      JuggaloIcp.handle(:add) { |a, b| a + b }
+      expect(boot.call(:add, 2, 3)).to eq(5)
+    end
+
+    it "refuses a method with no Handler" do
+      expect { boot.call(:visit) }
+        .to raise_error(JuggaloIcp::Refused, "visit: the Installed Application registered no handler for it")
+    end
+
+    it "refuses through IC.refuse where there is one" do
+      stub_const("IC", Module.new { def self.refuse(reason) = [:refused, reason] })
+      expect(boot.call(:visit)).to eq([:refused, "visit: the Installed Application registered no handler for it"])
+    end
+
+    it "lets a Handler's own error through, to trap" do
+      JuggaloIcp.handle(:visit) { raise KeyError, "x" }
+      expect { boot.call(:visit) }.to raise_error(KeyError)
+    end
+
+    it "logs a second registration, and the last one answers" do
+      JuggaloIcp.handle(:visit) { 1 }
+      JuggaloIcp.handle("visit") { 2 }
+      expect(boot.call(:visit)).to eq(2)
+      expect(logged).to include("juggalo handler visit registered again; the last one answers")
+    end
+  end
+
+  describe "JuggaloIcp.block_random" do
+    before do
+      rackup(HELLO)
+      stub_const("IC", Module.new { def self.time = 1_700_000_000_000_000_000 })
+    end
+
+    around do |example|
+      saved = ENV.to_h.slice("BLOCK_RANDOM_KEY", "MY_KEY")
+      example.run
+    ensure
+      %w[BLOCK_RANDOM_KEY MY_KEY].each { |k| ENV.delete(k) }
+      ENV.update(saved)
+    end
+
+    it "is HMAC-SHA256(key, time NUL material) as hex, from the key named in settings" do
+      ENV["MY_KEY"] = "k" * 128
+      boot(settings: { block_random_key: "MY_KEY" })
+      expected = OpenSSL::HMAC.hexdigest("SHA256", "k" * 128, "1700000000000000000\0a\0001")
+      expect(JuggaloIcp.block_random("a", 1)).to eq(expected)
+    end
+
+    it "raises naming the variable when there is no key" do
+      boot
+      expect { JuggaloIcp.block_random }.to raise_error(JuggaloIcp::NoBlockRandomKey, /ENV\["BLOCK_RANDOM_KEY"\]/)
+    end
+  end
+
+  describe "JuggaloIcp::SHA256, the plain-Ruby fallback" do
+    sha = JuggaloIcp::SHA256
+
+    it "digests as OpenSSL does, across block boundaries" do
+      [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000].each do |n|
+        m = (0...n).map { |i| (i * 7 % 256).chr }.join
+        expect(sha.hexdigest(m)).to eq(OpenSSL::Digest::SHA256.hexdigest(m)), "length #{n}"
+      end
+    end
+
+    it "gives RFC 4231's HMAC test vectors, including a key longer than a block" do
+      expect(sha.hmac_hex("Jefe", "what do ya want for nothing?"))
+        .to eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+      expect(sha.hmac_hex("\xaa".b * 131, "Test Using Larger Than Block-Size Key - Hash Key First"))
+        .to eq("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+    end
+
+    it "agrees with OpenSSL::HMAC on a block_random-shaped message" do
+      key = "0123456789abcdef" * 8
+      msg = "1700000000000000000\0visit\0é"
+      expect(sha.hmac_hex(key, msg)).to eq(OpenSSL::HMAC.hexdigest("SHA256", key, msg))
+    end
+
+    it "names no standard library and no Encoding constant" do
+      source = File.read(File.expand_path("../lib/juggalo_icp/sha256.rb", __dir__))
+      expect(source.lines.grep(/^\s*require/)).to be_empty
+      expect(source.lines.reject { |l| l.strip.start_with?("#") }.join).not_to include("Encoding")
+    end
+  end
+end

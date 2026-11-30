@@ -130,6 +130,23 @@ RSpec.describe JuggaloIcp do
     end
   end
 
+  describe "the Call Kind, env[\"ic.call\"]" do
+    it "is query from .query and update from .update" do
+      kinds = []
+      app = lambda do |env|
+        kinds << env["ic.call"]
+        [200, {}, []]
+      end
+      described_class.query(app, req)
+      described_class.update(app, req)
+      expect(kinds).to eq(%w[query update])
+    end
+
+    it "is unset in an env built without one" do
+      expect(described_class.env(req)).not_to have_key("ic.call")
+    end
+  end
+
   describe ".query" do
     it "answers a safe method, one header per value, the body closed" do
       body = ["he", "llo"]

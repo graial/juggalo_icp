@@ -1,0 +1,25 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# juggalo_icp setup [--dry-run] [DIR]
+#   Vendors this gem beside app.rb and writes its fence there. DIR holds
+#   app.rb (default: backend/, else backend/app/).
+require_relative "../lib/juggalo_icp/version"
+require_relative "../lib/juggalo_icp/setup"
+
+args = ARGV.dup
+command = args.shift
+dry_run = !args.delete("--dry-run").nil?
+case command
+when "setup"
+  abort "usage: juggalo_icp setup [--dry-run] [DIR]" if args.size > 1
+  begin
+    JuggaloIcp::Setup.new(args.first, dry_run: dry_run).run
+  rescue JuggaloIcp::Setup::Error => e
+    abort "juggalo_icp setup: #{e.message}"
+  end
+when "version", "--version", "-v"
+  puts JuggaloIcp::VERSION
+else
+  abort "usage: juggalo_icp setup [--dry-run] [DIR]\n       juggalo_icp version"
+end

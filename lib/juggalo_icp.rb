@@ -22,6 +22,14 @@
 # 443 otherwise, since a public gateway listens there and nowhere else. A client's x-forwarded-* is passed
 # on as HTTP_X_FORWARDED_* but never read, because the gateway's cache keys on
 # authority, path and query only.
+#
+# env["ic.call"] says which of the gateway's methods is answering: "query"
+# (http_request, whose writes and logs the IC throws away) or "update"
+# (http_request_update). A query the IC happens to run in replicated mode still
+# says "query": the module can't tell (0.3.0).
+#
+# The Server, which boots an app from its rackup file and answers for it, is
+# `require "juggalo_icp/server"`; this file stays the adapter alone.
 require_relative "juggalo_icp/version"
 
 module JuggaloIcp
@@ -73,7 +81,9 @@ module JuggaloIcp
   # gives a StringIO).
   def input(bytes) = Input.new(bytes)
 
-  def env(req)
+  # The Rack env for a gateway record. `call` is the Call Kind, "query" or
+  # "update" (env["ic.call"]); left out, the key isn't set.
+  def env(req, call = nil)
     path, query = req[:url].split("?", 2)
     name, port = authority(header(req, "host").to_s)
     local = local?(name)
@@ -92,6 +102,7 @@ module JuggaloIcp
       "rack.input" => input(body),
       "rack.errors" => $stderr
     }
+    env["ic.call"] = call if call
     req[:headers].each do |hname, value|
       key = hname.upcase.tr("-", "_")
       next if key == "CONTENT_LENGTH" # the body's bytes say, below
@@ -145,7 +156,7 @@ module JuggaloIcp
   def query(app, req)
     return upgrade unless SAFE.include?(req[:method])
 
-    status, headers, body = app.call(env(req))
+    status, headers, body = app.call(env(req, "query"))
     if headers.keys.any? { |k| k.to_s.downcase == UPGRADE }
       body.close if body.respond_to?(:close)
       return upgrade
@@ -155,7 +166,7 @@ module JuggaloIcp
 
   # http_request_update: the update, after an upgrade.
   def update(app, req)
-    status, headers, body = app.call(env(req))
+    status, headers, body = app.call(env(req, "update"))
     response(status, headers.reject { |k, _| k.to_s.downcase == UPGRADE }, body)
   end
 end

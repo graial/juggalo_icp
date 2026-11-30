@@ -11,5 +11,7 @@ Gem::Specification.new do |spec|
   spec.license               = 'MIT'
   spec.platform              = Gem::Platform::RUBY
   spec.required_ruby_version = '>= 3.3.3'
-  spec.files = Dir["lib/**/*.rb", "LICENSE", "README.md"]
+  spec.files = Dir["lib/**/*.rb", "exe/*", "LICENSE", "README.md", "CONTEXT.md"]
+  spec.bindir = 'exe'
+  spec.executables = ['juggalo_icp']
 end

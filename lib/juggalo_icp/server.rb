@@ -1,0 +1,280 @@
+# frozen_string_literal: true
+
+# juggalo_icp's Server: boots the Installed Application from its rackup file,
+# answers the gateway's two methods for it, dispatches the canister's declared
+# Candid methods to its Handlers, and offers it Block Randomness. Built on the
+# adapter (`require "juggalo_icp"`) through its public methods only.
+#
+# It names no installer. app.rb's fence connects them:
+#
+#   SERVER = JuggaloIcp::Server.boot(root: ..., settings: ...) { |error| ... }
+#   def http_request(req) = SERVER.query(req)
+#   def http_request_update(req) = SERVER.update(req)
+#   def visit(*args) = SERVER.call(:visit, *args)
+#
+# Nothing in the boot raises. Every line it logs is one $stdout.write that
+# starts with "juggalo", so each is one canister log record.
+require_relative "../juggalo_icp"
+require_relative "sha256"
+
+module JuggaloIcp
+  # Raised in place of IC.refuse where there is no IC (MRI, specs).
+  class Refused < StandardError; end
+
+  # JuggaloIcp.block_random found no key in ENV.
+  class NoBlockRandomKey < StandardError; end
+
+  @handlers = {}
+  @block_random_key = "BLOCK_RANDOM_KEY"
+
+  class << self
+    attr_reader :handlers
+    attr_accessor :block_random_key
+
+    # Registers the Handler for a Declared Method. A second registration of a
+    # name is logged and replaces the first.
+    def handle(name, &handler)
+      raise ArgumentError, "JuggaloIcp.handle(#{name.inspect}) needs a block" unless handler
+
+      name = name.to_sym
+      log("handler #{name} registered again; the last one answers") if @handlers.key?(name)
+      @handlers[name] = handler
+    end
+
+    # Block Randomness: HMAC-SHA256(key, [block time, *material] joined by
+    # NUL) as hex. The same block and material give the same value. For
+    # shuffles and sampling in a query, never for secrets: node operators can
+    # read the key, and a caller can try again next block.
+    def block_random(*material)
+      name = @block_random_key
+      key = ENV[name]
+      if key.nil? || key.empty?
+        raise NoBlockRandomKey, "JuggaloIcp.block_random: no key in ENV[#{name.inspect}] " \
+                                "(the Server Settings' block_random_key names it)"
+      end
+
+      message = [block_time, *material].join("\0")
+      if defined?(::OpenSSL::HMAC)
+        ::OpenSSL::HMAC.hexdigest("SHA256", key, message)
+      else
+        SHA256.hmac_hex(key, message)
+      end
+    end
+
+    # The block's time in nanoseconds: IC.time on a canister, the wall clock
+    # elsewhere.
+    def block_time
+      return ::IC.time if defined?(::IC) && ::IC.respond_to?(:time)
+
+      Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+    end
+
+    # One log record: one write, one line, starting "juggalo".
+    def log(line)
+      $stdout.write("juggalo #{line}\n")
+    rescue StandardError
+      nil
+    end
+  end
+
+  class Server
+    DEFAULTS = { "rackup" => "config.ru", "warm_up" => "/", "block_random_key" => "BLOCK_RANDOM_KEY" }.freeze
+    LOGS = "see icp canister logs"
+    # On a canister this clock is the IC's instruction counter (read in
+    # :nanosecond, the counter comes back as is); on MRI, CPU nanoseconds.
+    CLOCK = defined?(Process::CLOCK_PROCESS_CPUTIME_ID) ? Process::CLOCK_PROCESS_CPUTIME_ID : Process::CLOCK_MONOTONIC
+
+    # Boots the Installed Application under `root` and returns the Server.
+    # `settings` (string or symbol keys) are the Server Settings. The block,
+    # if given, gets nil or the error that failed the boot.
+    def self.boot(root:, settings: {}, &finished)
+      server = new(root, settings)
+      server.send(:boot, &finished)
+      server
+    end
+
+    attr_reader :root, :settings, :app, :error
+
+    def initialize(root, settings)
+      @root = root
+      @settings = read_settings(settings)
+      @app = nil
+      @error = nil
+      @state = :booting
+    end
+
+    # :empty (no root), :failed or :booted.
+    def state = @state
+
+    # http_request.
+    def query(req)
+      return unavailable unless @state == :booted
+
+      seen = nil
+      app = lambda do |env|
+        seen = env
+        @app.call(env)
+      end
+      begin
+        res = JuggaloIcp.query(app, req)
+      rescue StandardError => e
+        refusal = query_refusal(e)
+        raise unless refusal
+
+        return upgraded(req, refusal)
+      end
+      if res[:status_code] >= 500 && seen
+        refusal = %w[action_dispatch.exception sinatra.error].lazy.map { |k| query_refusal(seen[k]) }.find(&:itself)
+        return upgraded(req, refusal) if refusal
+      end
+      res
+    end
+
+    # http_request_update.
+    def update(req)
+      return unavailable unless @state == :booted
+
+      JuggaloIcp.update(@app, req)
+    end
+
+    # A Declared Method: hands the call to the Handler registered for `name`,
+    # or refuses saying why none can answer. A Handler's own error traps.
+    def call(name, *args)
+      name = name.to_sym
+      return refuse("#{name}: #{unavailable_reason}") unless @state == :booted
+
+      handler = JuggaloIcp.handlers[name]
+      return refuse("#{name}: the Installed Application registered no handler for it") unless handler
+
+      handler.call(*args)
+    end
+
+    private
+
+    def boot(&finished)
+      start = clock
+      if @root.nil?
+        @state = :empty
+        JuggaloIcp.log("boot: no root, nothing installed yet")
+      else
+        load_app(start)
+      end
+      warm_up if @state == :booted
+      JuggaloIcp.log("boot total #{clock - start}")
+      report(finished) if finished
+      self
+    end
+
+    def report(finished)
+      finished.call(@error)
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      JuggaloIcp.log("boot: the block raised #{first_line(e)}")
+    end
+
+    def load_app(start)
+      mark = start
+      require "rack"
+      JuggaloIcp.log("boot rack #{clock - mark}")
+      mark = clock
+      built = ::Rack::Builder.parse_file(File.join(@root, @settings["rackup"]))
+      @app = built.is_a?(Array) ? built.first : built
+      JuggaloIcp.log("boot app #{clock - mark}")
+      @state = :booted
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      @error = e
+      @app = nil
+      @state = :failed
+      JuggaloIcp.log("boot failed: #{first_line(e)}")
+      Array(e.backtrace).first(5).each { |l| JuggaloIcp.log("  #{l}") }
+    end
+
+    def warm_up
+      path = @settings["warm_up"]
+      return unless path
+
+      mark = clock
+      begin
+        res = query({ method: "GET", url: path, headers: [%w[host localhost]], body: "".b })
+        outcome = res[:upgrade] ? "upgrade" : res[:status_code].to_s
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        outcome = first_line(e)
+      end
+      JuggaloIcp.log("warm-up GET #{path} #{outcome}")
+      JuggaloIcp.log("boot warm_up #{clock - mark}")
+    end
+
+    def read_settings(given)
+      settings = DEFAULTS.dup
+      given ||= {}
+      unless given.respond_to?(:each_pair)
+        JuggaloIcp.log("settings: not a map (#{given.class}); using the defaults")
+        return settings
+      end
+      given.each_pair do |key, value|
+        key = key.to_s
+        unless DEFAULTS.key?(key)
+          JuggaloIcp.log("settings: unknown key #{key}, ignored")
+          next
+        end
+        if valid_setting?(key, value)
+          settings[key] = value
+        else
+          JuggaloIcp.log("settings: #{key} #{value.inspect} is not valid; using #{DEFAULTS[key].inspect}")
+        end
+      end
+      JuggaloIcp.block_random_key = settings["block_random_key"]
+      settings
+    end
+
+    def valid_setting?(key, value)
+      case key
+      when "warm_up" then value == false || (value.is_a?(String) && value.start_with?("/"))
+      else value.is_a?(String) && !value.empty?
+      end
+    end
+
+    # The query/update refusal that an update would not meet, by name, so the
+    # Server loads where IC and OpenSSL are not defined. Walks `cause`.
+    def query_refusal(error)
+      seen = 0
+      while error && seen < 10
+        names = error.class.ancestors.map(&:name)
+        return "SecureRandomBlocked" if names.include?("IC::SecureRandomBlocked")
+        if names.include?("OpenSSL::OpenSSLError") && error.message.to_s.include?("refused in a query")
+          return error.class.name.to_s.split("::").last
+        end
+
+        error = error.cause
+        seen += 1
+      end
+      nil
+    end
+
+    def upgraded(req, refusal)
+      JuggaloIcp.log("upgraded #{req[:method]} #{req[:url]}: #{refusal}")
+      JuggaloIcp.upgrade
+    end
+
+    def unavailable
+      { status_code: 503, headers: [["content-type", "text/plain; charset=utf-8"]],
+        body: "#{unavailable_reason}\n".b, upgrade: nil }
+    end
+
+    def unavailable_reason
+      case @state
+      when :failed then "the Installed Application's boot failed: #{first_line(@error)} (#{LOGS})"
+      else "nothing installed yet"
+      end
+    end
+
+    def refuse(reason)
+      return ::IC.refuse(reason) if defined?(::IC) && ::IC.respond_to?(:refuse)
+
+      raise Refused, reason
+    end
+
+    def first_line(error) = "#{error.class}: #{error.message.to_s.lines.first.to_s.chomp}"
+
+    def clock = Process.clock_gettime(CLOCK, :nanosecond)
+  end
+end
