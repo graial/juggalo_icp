@@ -7,6 +7,9 @@ check it out in action via Philippine Ruby Users' Group's quickstarts:
 Roda - https://gitlab.com/phrug/phrug-icp-demo
 Rails - https://gitlab.com/phrug/phrug-icp-demo-rails
 
+I've endeavoured to make it interchangeable with servers like Puma (which 
+can't run, because the IC runtime is single-threaded only).
+
 Serve a [Rack](https://github.com/rack/rack) app from a Ruby canister on the
 Internet Computer, through the IC HTTP gateway. For canisters packed by
 [ruby_wasm_builder](https://gitlab.com/phrug/ruby_wasm_builder) from 0.7.0.
@@ -54,7 +57,7 @@ upgrade of the gem:
    # <<< juggalo_icp
    ```
 
-   That's the fence when `app.rb` already uses
+   That's the fence when `app.rb` uses
    [ruby_wasm_ic_installer](https://github.com/graial/ruby_wasm_ic_installer)
    (it mentions `RubyWasmIcInstaller::Canister`). Otherwise the boot line is
    `JuggaloIcp::Server.boot(root: File.join(__dir__, "application"))`: to
@@ -73,20 +76,6 @@ The gem defines no top-level methods; the fence does.
 `app.rb` is evaluated, after anything that sets `ENV` or the load path (the
 Server does neither):
 
-1. With `root: nil`, nothing is installed: every request is answered 503
-   "nothing installed yet", every declared method is refused.
-2. `require "rack"`, then `Rack::Builder.parse_file(root/rackup)`, as Puma
-   does. For Rails that's `config.ru` → `config/environment.rb` →
-   `initialize!`. If either raises, the boot has failed: every request is
-   answered 503 with the error's class and first line ("see icp canister
-   logs"), and every declared method is refused saying the same.
-3. The **Warm-up Request**: one `GET` (`warm_up`, default `/`) sent through
-   the app as a query from `host: localhost`, so what it loads lazily is
-   loaded before the first visitor. It runs in `init`/`post_upgrade`, so what
-   it writes is kept. Its outcome is logged; it never fails the boot.
-4. The block gets `nil`, or the error that failed the boot. If the block
-   raises, that's logged. Nothing in the boot raises.
-
 ### Server Settings
 
 `settings:` takes string or symbol keys (an installer's YAML map, or your
@@ -98,41 +87,6 @@ default used.
 | `rackup` | `config.ru` | the rackup file, relative to `root` |
 | `warm_up` | `/` | the Warm-up Request's path; `false` for none |
 | `block_random_key` | `BLOCK_RANDOM_KEY` | the `ENV` name of Block Randomness's key |
-
-### Declared methods
-
-Your app registers a **Handler** for each Candid method the fence lists:
-
-```ruby
-JuggaloIcp.handle(:visit) { Visit.create!.id }
-JuggaloIcp.handle(:story_add) { |entry| Story.add(entry) }
-```
-
-Arguments arrive as Candid decoded them and the Handler's value goes back
-as it is. A call the Server can't hand on is **refused** (`IC.refuse`, a
-reject the caller can tell from a trap), saying why:
-
-- `visit: nothing installed yet`
-- `visit: the Installed Application's boot failed: NameError: … (see icp canister logs)`
-- `visit: the Installed Application registered no handler for it`
-
-A Handler's own error isn't caught: it traps, like any canister error. A
-second `handle` of the same name is logged, and the last one answers.
-
-### Queries that need an update
-
-On top of the Adapter's rule (only `GET`, `HEAD`, `OPTIONS` in a query;
-`x-ic-upgrade` to ask), a query **upgrades itself** when it hits something
-an update can do and a query can't:
-
-- `IC::SecureRandomBlocked` (`SecureRandom` in a query), and
-- on `full`, OpenSSL's "IC: refused in a query" (key generation, signing,
-  ECDSA verification).
-
-The Server finds them when they escape the app, and when the app caught one
-and answered 5xx with it in `env["action_dispatch.exception"]` (Rails) or
-`env["sinatra.error"]`, following each error's `cause`. Each upgrade logs
-`juggalo upgraded GET /path: SecureRandomBlocked`.
 
 ### Block Randomness
 
@@ -206,7 +160,7 @@ To move to a newer version, unpack it and copy its `lib/` again.
 
 ## Declaring and serving the gateway's methods
 
-From ruby_wasm_builder 0.8.0, one word in `ic-interface.rb` declares the
+One word in `ic-interface.rb` declares the
 gateway's types and both methods:
 
 ```ruby
@@ -214,7 +168,7 @@ gateway's types and both methods:
 http_gateway
 ```
 
-On 0.7.0, write them out (this is what the word declares):
+They are declared as follows:
 
 ```ruby
 type :HeaderField, Tuple[Text, Text]
@@ -236,24 +190,6 @@ APP = ->(env) { [200, { "content-type" => "text/plain" }, ["hello from #{env['PA
 def http_request(req) = JuggaloIcp.query(APP, req)
 def http_request_update(req) = JuggaloIcp.update(APP, req)
 ```
-
-## What it does
-
-- **The env:** `REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`, every header as
-  `HTTP_*` (`CONTENT_TYPE` as Rack names it), a repeated header joined with
-  `, `, and `rack.input` over the body. The rest is built from what the
-  gateway actually hands the canister, not from what a client could write:
-  - `CONTENT_LENGTH` is the body's size in bytes, whatever `content-length`
-    the client sent or didn't send. A body arrives whole, and the gateway
-    passes `content-length` on only if the client set it. It's unset for an
-    empty body.
-  - `SERVER_NAME`, `SERVER_PORT` and `rack.url_scheme` come from `host`.
-    `localhost`, `*.localhost` and loopback (`127.0.0.1`, `[::1]`) give
-    `http` on the port written there, so `<id>.localhost:8000` builds full
-    URLs that work locally. Any other host gives `https` on 443.
-    `x-forwarded-proto` and `x-forwarded-port` are never read: no gateway
-    sets them, and the gateway's cache doesn't key on them.
-  - `REMOTE_ADDR` is `0.0.0.0`. No client address reaches a canister.
 - **Client-written headers.** The gateway passes the client's headers on
   unchanged, and adds no `x-forwarded-for`, `x-real-ip` or `forwarded`
   of its own. If one arrives, the client wrote it. They reach the app as
@@ -265,10 +201,9 @@ def http_request_update(req) = JuggaloIcp.update(APP, req)
   arrive as two. The body is joined and closed.
 - **Upgrades.** The gateway calls `http_request` as a query, and a query keeps
   nothing it writes. So `JuggaloIcp.query` answers only `GET`, `HEAD` and `OPTIONS`
-  and asks the gateway to upgrade everything else, which then calls
-  `http_request_update` through consensus. A `GET` that writes says so with the
-  response header `x-ic-upgrade` (any value); the query upgrades it, and the
-  header is never sent on.
+  and upgrades everything else, via `http_request_update` through consensus. 
+  A `GET` that writes says so with the response header `x-ic-upgrade` (any value);
+  the query upgrades it, and the header is never sent on.
 - **`env["ic.call"]`** is `"query"` or `"update"` (above).
 - **`rack.input`** is a small reader of its own (`read`, `gets`, `each`,
   `rewind`). For a `StringIO`, as Rack's own servers give, redefine
