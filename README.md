@@ -34,6 +34,7 @@ constant.
 ```bash
 gem install juggalo_icp
 juggalo_icp setup            # or: juggalo_icp setup --dry-run path/to/dir
+juggalo_icp setup --check    # exits 1 if vendor/ or the fence is out of date
 ```
 
 `setup` works in the directory that holds `app.rb` (`backend/`, else
@@ -59,14 +60,18 @@ upgrade of the gem:
 
    That's the fence when `app.rb` uses
    [ruby_wasm_ic_installer](https://github.com/graial/ruby_wasm_ic_installer)
-   (it mentions `RubyWasmIcInstaller::Canister`). Otherwise the boot line is
+   (`app.rb` has the Installer's `# >>> ruby_wasm_ic_installer` block, its
+   `require "ruby_wasm_ic_installer/canister"`, or names
+   `RubyWasmIcInstaller::Canister`; `setup` prints which it found). Otherwise the boot line is
    `JuggaloIcp::Server.boot(root: File.join(__dir__, "application"))`: to
    change it, copy the fence's lines outside the markers and delete the
    markers. If `app.rb` calls `boot_finished` itself, `setup` says so: the
    fence's block calls it now.
 3. It writes one line per method of `ic-interface.did`'s `service`, except
-   the gateway's two and any method `app.rb` already defines outside the fence
-   (and it prints each one it skips).
+   the gateway's two, any method `app.rb` already defines outside the fence,
+   and any method another tool declares in its own marked block of
+   `ic-interface.rb` (such as the Installer's `install_*`). It prints each
+   one it skips.
 
 The gem defines no top-level methods; the fence does.
 
@@ -74,7 +79,7 @@ The gem defines no top-level methods; the fence does.
 
 `JuggaloIcp::Server.boot(root:, settings: {}) { |error| … }` runs while
 `app.rb` is evaluated, after anything that sets `ENV` or the load path (the
-Server does neither):
+Server does neither).
 
 ### Server Settings
 
@@ -87,6 +92,26 @@ default used.
 | `rackup` | `config.ru` | the rackup file, relative to `root` |
 | `warm_up` | `/` | the Warm-up Request's path; `false` for none |
 | `block_random_key` | `BLOCK_RANDOM_KEY` | the `ENV` name of Block Randomness's key |
+
+### Declared methods
+
+Answer each method the fence lists by registering a Handler in your app:
+
+```ruby
+JuggaloIcp.handle(:visit) { Visit.create!.id }
+```
+
+Arguments arrive as Candid decoded them, and the Handler's value is the
+reply. A call nothing can answer is refused, saying why: `visit: nothing
+installed yet`, `visit: the Installed Application's boot failed: …`, or
+`visit: the Installed Application registered no handler for it`.
+
+### Pages that need an update
+
+A page that calls `SecureRandom` (or, on `full`, OpenSSL's key generation or
+signing) can't be answered by a query. Expect the Server to answer it by an
+update instead, even when your app caught the error and rendered a 500. It
+logs `juggalo upgraded GET /path: SecureRandomBlocked` each time.
 
 ### Block Randomness
 
@@ -221,6 +246,9 @@ Rack and Roda need four libraries `minimal` lacks: `Encoding::UTF_8` and its
 two siblings, `date` (only because `time` requires it), `strscan` and
 `stringio`. The [`ic_minimal`](../ic_minimal) gem carries pure-Ruby stand-ins
 for them, for a `minimal` canister only. `juggalo_icp` itself needs none of them.
+
+The Server requires Rack before it loads `config.ru`, so require the
+stand-ins (`ruby_wasm_ic_minimal`) in `app.rb`, above juggalo_icp's fence.
 
 Carry only the files of Rack your routes load, and check every carried file's
 magic comment: `minimal` knows only `utf-8`, `us-ascii` and `ascii-8bit` by

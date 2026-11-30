@@ -21,17 +21,34 @@ RSpec.describe JuggaloIcp::Setup do
       visit : () -> (nat64);
       count : () -> (nat64) query;
       "story_add" : (record { word : text; by : opt text }) -> (variant { ok; err : text });
+      install_put : (vec InstallFile) -> (text);
+      installed : () -> (Installed) query;
       /* a comment; with a semicolon */
       system_time : () -> (nat64) query;
     }
   DID
 
+  # As Installer 0.7.0's setup leaves app.rb: its block names no constant.
   INSTALLER_APP = <<~RB
+    # >>> ruby_wasm_ic_installer (written by `ruby_wasm_ic_installer setup`; edit outside these lines)
+    $LOAD_PATH.unshift(File.join(__dir__, "vendor/ruby_wasm_ic_installer"))
     require_relative "boot_manifest"
-    RubyWasmIcInstaller::Canister.boot!
+    require "ruby_wasm_ic_installer/canister"
+    # <<< ruby_wasm_ic_installer
 
     def count = 42
     def system_time = IC.time
+  RB
+
+  INTERFACE = <<~RB
+    http_gateway
+    update :visit, takes: [], returns: Nat64
+
+    # >>> ruby_wasm_ic_installer (written by `ruby_wasm_ic_installer setup`; edit outside these lines)
+    type :InstallFile, record(path: Text, body: Blob)
+    update :install_put,           takes: [Vec[:InstallFile]], returns: Text
+    query  :installed,             takes: [],                  returns: :Installed
+    # <<< ruby_wasm_ic_installer
   RB
 
   def write(name, text) = File.write(File.join(@dir, name), text)
@@ -39,7 +56,33 @@ RSpec.describe JuggaloIcp::Setup do
   def setup(**opts) = described_class.new(@dir, out: StringIO.new, **opts).run
 
   it "reads only the service's method names from the .did" do
-    expect(described_class.methods_of(DID)).to eq(%w[http_request http_request_update visit count story_add system_time])
+    expect(described_class.methods_of(DID))
+      .to eq(%w[http_request http_request_update visit count story_add install_put installed system_time])
+  end
+
+  it "finds the methods other tools declare in their marked blocks, but not its own" do
+    source = INTERFACE + "# >>> juggalo_icp\nupdate :mine, takes: [], returns: Nat64\n# <<< juggalo_icp\n"
+    expect(described_class.declared_by_others(source))
+      .to eq("install_put" => "ruby_wasm_ic_installer", "installed" => "ruby_wasm_ic_installer")
+  end
+
+  {
+    "its block's marker" => "# >>> ruby_wasm_ic_installer (written by setup)\n# <<< ruby_wasm_ic_installer\n",
+    "its require" => "require \"ruby_wasm_ic_installer/canister\"\n",
+    "its constant" => "RubyWasmIcInstaller::Canister.data_path(:visits)\n"
+  }.each do |sign, text|
+    it "recognises the Installer by #{sign} alone" do
+      write("app.rb", text)
+      notes = setup.notes
+      expect(app_rb).to include("root: RubyWasmIcInstaller::Canister.application_dir,")
+      expect(notes.grep(/the Installer's names \(found: /).size).to eq(1)
+    end
+  end
+
+  it "doesn't count a sign inside its own fence" do
+    write("app.rb", "#{described_class::FENCE_START}\nRubyWasmIcInstaller::Canister\n#{described_class::FENCE_END}\n")
+    setup
+    expect(app_rb).not_to include("RubyWasmIcInstaller")
   end
 
   it "vendors lib/ beside app.rb, without setup itself" do
@@ -49,9 +92,10 @@ RSpec.describe JuggaloIcp::Setup do
     expect(vendored).to eq(%w[juggalo_icp.rb juggalo_icp/server.rb juggalo_icp/sha256.rb juggalo_icp/version.rb])
   end
 
-  it "writes the Installer's fence and the one-liners, skipping methods app.rb defines" do
+  it "writes the Installer's fence and the one-liners, skipping methods app.rb defines or other tools declare" do
     write("app.rb", INSTALLER_APP)
     write("ic-interface.did", DID)
+    write("ic-interface.rb", INTERFACE)
     notes = setup.notes
     expect(app_rb).to eq(INSTALLER_APP + <<~FENCE)
       # >>> juggalo_icp (written by `juggalo_icp setup`; edit outside these lines)
@@ -68,7 +112,9 @@ RSpec.describe JuggaloIcp::Setup do
       # <<< juggalo_icp
     FENCE
     expect(notes).to include("skipped count: app.rb defines it outside the fence",
-                             "skipped system_time: app.rb defines it outside the fence")
+                             "skipped system_time: app.rb defines it outside the fence",
+                             "skipped install_put: declared in ruby_wasm_ic_installer's block in ic-interface.rb",
+                             "skipped installed: declared in ruby_wasm_ic_installer's block in ic-interface.rb")
   end
 
   it "writes a neutral fence without the Installer" do
@@ -93,6 +139,46 @@ RSpec.describe JuggaloIcp::Setup do
   it "points out a boot_finished call outside the fence" do
     write("app.rb", "#{INSTALLER_APP}RubyWasmIcInstaller::Canister.boot_finished(nil)\n")
     expect(setup.notes.last).to start_with("app.rb calls RubyWasmIcInstaller::Canister.boot_finished outside the fence")
+  end
+
+  describe "check" do
+    def check = described_class.new(@dir, check: true, out: StringIO.new).tap { |s| @status = s.check }
+
+    before do
+      write("app.rb", INSTALLER_APP)
+      write("ic-interface.did", DID)
+      write("ic-interface.rb", INTERFACE)
+    end
+
+    it "is 1 before setup, and writes nothing" do
+      notes = check.notes
+      expect(@status).to eq(1)
+      expect(app_rb).to eq(INSTALLER_APP)
+      expect(Dir.exist?(File.join(@dir, "vendor"))).to be(false)
+      expect(notes).to include("  + def visit(*args) = SERVER.call(:visit, *args)", "setup would change 2 thing(s)")
+    end
+
+    it "is 0 after setup" do
+      setup
+      expect(check.notes.last).to start_with("setup is current in")
+      expect(@status).to eq(0)
+    end
+
+    it "is 1 when a vendored file or the fence has drifted" do
+      setup
+      File.write(File.join(@dir, "vendor/juggalo_icp/juggalo_icp/version.rb"), "# old\n")
+      File.write(File.join(@dir, "app.rb"), app_rb.sub("def visit", "def visit_old"))
+      notes = check.notes
+      expect(@status).to eq(1)
+      expect(notes).to include("  differs: juggalo_icp/version.rb", "  - def visit_old(*args) = SERVER.call(:visit, *args)")
+    end
+
+    it "exits with its status from the command line" do
+      exe = File.expand_path("../exe/juggalo_icp", __dir__)
+      expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(false)
+      setup
+      expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(true)
+    end
   end
 
   it "changes nothing with dry_run" do

@@ -7,15 +7,22 @@ module JuggaloIcp
   #
   # 1. Vendors this gem's lib/ next to app.rb, in vendor/juggalo_icp/.
   # 2. Writes the fence in app.rb, between FENCE_START and FENCE_END, and
-  #    nothing outside it. With the Installer's names when app.rb mentions
-  #    RubyWasmIcInstaller::Canister outside the fence; else a neutral fence.
+  #    nothing outside it. With the Installer's names when app.rb shows the
+  #    Installer outside the fence (INSTALLER_SIGNS); else a neutral fence.
   # 3. In the fence, one line per method of ic-interface.did's service, except
-  #    the gateway's two and any method app.rb defines outside the fence.
+  #    the gateway's two, any method app.rb defines outside the fence, and any
+  #    method another tool declares in its own marked block in ic-interface.rb
+  #    (`# >>> tool` ... `# <<< tool`), such as the Installer's.
+  #
+  # `check` writes nothing and returns 0 when all is current, else 1.
   class Setup
     FENCE_START = "# >>> juggalo_icp"
     FENCE_END = "# <<< juggalo_icp"
     HEADER = "#{FENCE_START} (written by `juggalo_icp setup`; edit outside these lines)".freeze
     INSTALLER = "RubyWasmIcInstaller::Canister"
+    # Any one of these in app.rb, outside the fence, means the Installer is in.
+    INSTALLER_SIGNS = ["# >>> ruby_wasm_ic_installer", 'require "ruby_wasm_ic_installer/canister"', INSTALLER].freeze
+    TOOL = "juggalo_icp"
     GATEWAY = %w[http_request http_request_update].freeze
     LIB = File.expand_path("..", __dir__)
     NOT_VENDORED = %w[juggalo_icp/setup.rb].freeze
@@ -24,9 +31,11 @@ module JuggaloIcp
 
     attr_reader :dir, :notes
 
-    def initialize(dir = nil, dry_run: false, out: $stdout)
+    def initialize(dir = nil, dry_run: false, check: false, out: $stdout)
       @dir = File.expand_path(dir || self.class.find_dir)
-      @dry_run = dry_run
+      @dry_run = dry_run || check
+      @check = check
+      @changes = 0
       @out = out
       @notes = []
     end
@@ -45,8 +54,16 @@ module JuggaloIcp
       self
     end
 
+    # For scripts: writes nothing; 0 when vendor/ and the fence are current.
+    def check
+      run
+      note(@changes.zero? ? "setup is current in #{rel(@dir)}" : "setup would change #{@changes} thing(s)")
+      @changes.zero? ? 0 : 1
+    end
+
     def app_rb = File.join(@dir, "app.rb")
     def did = File.join(@dir, "ic-interface.did")
+    def interface_rb = File.join(@dir, "ic-interface.rb")
     def vendor_dir = File.join(@dir, "vendor", "juggalo_icp")
 
     # The service's method names, in order. Only the names are read.
@@ -78,6 +95,21 @@ module JuggaloIcp
       entries.filter_map { |e| e[/\A\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*:/, 1] }
     end
 
+    # Methods other tools declare in their marked blocks of ic-interface.rb:
+    # { "install_put" => "ruby_wasm_ic_installer", ... }.
+    def self.declared_by_others(interface_source)
+      found = {}
+      interface_source.scan(/^# >>> ([\w.-]+)[^\n]*\n(.*?)^# <<< \1\b/m) do |tool, body|
+        next if tool == TOOL
+
+        body.scan(/^\s*(?:update|query)\s+:(\w+)/) { |(name)| found[name] ||= tool }
+      end
+      found
+    end
+
+    # The first sign of the Installer in app.rb outside the fence, or nil.
+    def self.installer_sign(source) = INSTALLER_SIGNS.find { |sign| outside(source).include?(sign) }
+
     # app.rb's text with the fence (and its lines) taken out.
     def self.outside(source)
       start = source.index(FENCE_START)
@@ -89,7 +121,8 @@ module JuggaloIcp
 
     def fence(source)
       rest = self.class.outside(source)
-      installer = rest.include?(INSTALLER)
+      installer = self.class.installer_sign(source)
+      others = File.file?(interface_rb) ? self.class.declared_by_others(File.read(interface_rb)) : {}
       lines = [HEADER, '$LOAD_PATH.unshift(File.join(__dir__, "vendor/juggalo_icp"))', 'require "juggalo_icp/server"']
       if installer
         lines += [
@@ -103,7 +136,9 @@ module JuggaloIcp
       end
       lines += ["def http_request(req) = SERVER.query(req)", "def http_request_update(req) = SERVER.update(req)"]
       declared.each do |name|
-        if rest.match?(/^\s*def\s+(self\.)?#{Regexp.escape(name)}\b/)
+        if others.key?(name)
+          note("skipped #{name}: declared in #{others[name]}'s block in ic-interface.rb")
+        elsif rest.match?(/^\s*def\s+(self\.)?#{Regexp.escape(name)}\b/)
           note("skipped #{name}: app.rb defines it outside the fence")
         else
           lines << "def #{name}(*args) = SERVER.call(:#{name}, *args)"
@@ -124,7 +159,19 @@ module JuggaloIcp
 
     def vendor
       files = Dir.glob("**/*.rb", base: LIB).sort - NOT_VENDORED
+      there = Dir.exist?(vendor_dir) ? Dir.glob("**/*", base: vendor_dir).select { |f| File.file?(File.join(vendor_dir, f)) }.sort : []
+      differ = files.reject { |f| there.include?(f) && File.binread(File.join(vendor_dir, f)) == File.binread(File.join(LIB, f)) }
+      extra = there - files
+      if differ.empty? && extra.empty?
+        note("#{rel(vendor_dir)} holds juggalo_icp #{VERSION}")
+        return
+      end
+      @changes += 1
       note("#{verb('vendored', 'would vendor')} juggalo_icp #{VERSION} (#{files.size} files) into #{rel(vendor_dir)}")
+      if @check
+        differ.each { |f| note("  differs: #{f}") }
+        extra.each { |f| note("  not in #{VERSION}: #{f}") }
+      end
       return if @dry_run
 
       FileUtils.rm_rf(vendor_dir)
@@ -146,16 +193,27 @@ module JuggaloIcp
         else
           source + (source.empty? || source.end_with?("\n") ? "" : "\n") + text
         end
-      kind = installer ? "the Installer's names" : "a neutral root; edit it outside the fence"
+      kind = installer ? "the Installer's names (found: #{installer})" : "a neutral root; edit it outside the fence"
       if updated == source
         note("app.rb's fence is up to date (#{kind})")
       else
+        @changes += 1
         note("#{verb('wrote', 'would write')} the fence in #{rel(app_rb)} (#{kind})")
+        show_fence_change(source, text) if @check
       end
       if self.class.outside(updated).match?(/#{Regexp.escape(INSTALLER)}\.boot_finished/)
         note("app.rb calls #{INSTALLER}.boot_finished outside the fence; the fence's block calls it now, so remove that call")
       end
       File.write(app_rb, updated) unless @dry_run || updated == source
+    end
+
+    def show_fence_change(source, text)
+      start = source.index(FENCE_START)
+      stop = start && source.index(FENCE_END, start)
+      old = start && stop ? source[start...(source.index("\n", stop) || source.length)].lines.map(&:chomp) : []
+      new = text.lines.map(&:chomp)
+      (old - new).each { |l| note("  - #{l}") }
+      (new - old).each { |l| note("  + #{l}") }
     end
 
     def verb(done, dry) = @dry_run ? dry : done

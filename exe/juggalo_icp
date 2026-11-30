@@ -1,25 +1,30 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# juggalo_icp setup [--dry-run] [DIR]
+# juggalo_icp setup [--dry-run | --check] [DIR]
 #   Vendors this gem beside app.rb and writes its fence there. DIR holds
-#   app.rb (default: backend/, else backend/app/).
+#   app.rb (default: backend/, else backend/app/). --dry-run prints what it
+#   would do; --check writes nothing and exits 1 if anything is out of date.
 require_relative "../lib/juggalo_icp/version"
 require_relative "../lib/juggalo_icp/setup"
 
 args = ARGV.dup
 command = args.shift
 dry_run = !args.delete("--dry-run").nil?
+check = !args.delete("--check").nil?
+usage = "usage: juggalo_icp setup [--dry-run | --check] [DIR]"
 case command
 when "setup"
-  abort "usage: juggalo_icp setup [--dry-run] [DIR]" if args.size > 1
+  abort usage if args.size > 1 || (dry_run && check)
   begin
-    JuggaloIcp::Setup.new(args.first, dry_run: dry_run).run
+    setup = JuggaloIcp::Setup.new(args.first, dry_run: dry_run, check: check)
+    exit(setup.check) if check
+    setup.run
   rescue JuggaloIcp::Setup::Error => e
     abort "juggalo_icp setup: #{e.message}"
   end
 when "version", "--version", "-v"
   puts JuggaloIcp::VERSION
 else
-  abort "usage: juggalo_icp setup [--dry-run] [DIR]\n       juggalo_icp version"
+  abort "#{usage}\n       juggalo_icp version"
 end
