@@ -52,7 +52,7 @@ RSpec.describe JuggaloIcp::Setup do
   RB
 
   def write(name, text) = File.write(File.join(@dir, name), text)
-  def app_rb = File.read(File.join(@dir, "app.rb"))
+  def app_rb = File.read(File.join(@dir, "app.rb"), encoding: "UTF-8")
   def setup(**opts) = described_class.new(@dir, out: StringIO.new, **opts).run
 
   it "reads only the service's method names from the .did" do
@@ -178,6 +178,34 @@ RSpec.describe JuggaloIcp::Setup do
       expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(false)
       setup
       expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(true)
+    end
+  end
+
+  describe "whatever the locale" do
+    around do |example|
+      saved = [Encoding.default_external, Encoding.default_internal]
+      Encoding.default_external = Encoding::US_ASCII
+      example.run
+    ensure
+      Encoding.default_external, Encoding.default_internal = saved
+    end
+
+    it "reads app.rb, ic-interface.rb and ic-interface.did as UTF-8 (an em dash under LANG unset)" do
+      write("app.rb", "# the app \u2014 with a dash\n#{INSTALLER_APP}")
+      File.write(File.join(@dir, "ic-interface.did"), "// \u2014\n#{DID}", encoding: "UTF-8")
+      File.write(File.join(@dir, "ic-interface.rb"), "# Interface \u2014 note\n#{INTERFACE}", encoding: "UTF-8")
+      notes = setup.notes
+      expect(app_rb).to include("def visit(*args) = SERVER.call(:visit, *args)")
+      expect(app_rb).to start_with("# the app \u2014 with a dash\n")
+      expect(notes).to include("skipped install_put: declared in ruby_wasm_ic_installer's block in ic-interface.rb")
+    end
+
+    it "stops before writing anything when a file isn't UTF-8" do
+      write("app.rb", INSTALLER_APP)
+      File.binwrite(File.join(@dir, "ic-interface.rb"), "# \xff\n".b)
+      expect { setup }.to raise_error(described_class::Error, /ic-interface.rb is not valid UTF-8/)
+      expect(Dir.exist?(File.join(@dir, "vendor"))).to be(false)
+      expect(app_rb).to eq(INSTALLER_APP)
     end
   end
 

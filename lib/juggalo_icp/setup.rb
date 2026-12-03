@@ -49,6 +49,9 @@ module JuggaloIcp
     def run
       raise Error, "no app.rb in #{@dir}" unless File.file?(app_rb)
 
+      # Read everything it parses before writing anything, so a bad file
+      # stops it with nothing changed.
+      [app_rb, did, interface_rb].each { |f| read_text(f) if File.file?(f) }
       vendor
       write_fence
       self
@@ -122,7 +125,7 @@ module JuggaloIcp
     def fence(source)
       rest = self.class.outside(source)
       installer = self.class.installer_sign(source)
-      others = File.file?(interface_rb) ? self.class.declared_by_others(File.read(interface_rb)) : {}
+      others = File.file?(interface_rb) ? self.class.declared_by_others(read_text(interface_rb)) : {}
       lines = [HEADER, '$LOAD_PATH.unshift(File.join(__dir__, "vendor/juggalo_icp"))', 'require "juggalo_icp/server"']
       if installer
         lines += [
@@ -154,7 +157,7 @@ module JuggaloIcp
         note("no ic-interface.did beside app.rb: no declared methods written")
         return []
       end
-      self.class.methods_of(File.read(did)) - GATEWAY
+      self.class.methods_of(read_text(did)) - GATEWAY
     end
 
     def vendor
@@ -182,7 +185,7 @@ module JuggaloIcp
     end
 
     def write_fence
-      source = File.read(app_rb)
+      source = read_text(app_rb)
       lines, installer = fence(source)
       text = "#{lines.join("\n")}\n"
       start = source.index(FENCE_START)
@@ -214,6 +217,15 @@ module JuggaloIcp
       new = text.lines.map(&:chomp)
       (old - new).each { |l| note("  - #{l}") }
       (new - old).each { |l| note("  + #{l}") }
+    end
+
+    # The files it parses are UTF-8 whatever the locale (LANG unset in a
+    # container or CI makes Ruby's default US-ASCII).
+    def read_text(path)
+      text = File.read(path, encoding: "UTF-8")
+      raise Error, "#{rel(path)} is not valid UTF-8; nothing was changed" unless text.valid_encoding?
+
+      text
     end
 
     def verb(done, dry) = @dry_run ? dry : done
