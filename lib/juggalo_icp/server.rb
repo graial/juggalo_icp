@@ -54,11 +54,21 @@ module JuggaloIcp
       end
 
       message = [block_time, *material].join("\0")
-      if defined?(::OpenSSL::HMAC)
-        ::OpenSSL::HMAC.hexdigest("SHA256", key, message)
-      else
-        SHA256.hmac_hex(key, message)
-      end
+      return ::OpenSSL::HMAC.hexdigest("SHA256", key, message) if defined?(::OpenSSL::HMAC)
+
+      SHA256.hmac_with(hmac_states(key), message).unpack1("H*")
+    end
+
+    # The key's HMAC states, kept by the key itself so a changed key is
+    # noticed. A query computes them and loses them; an update or the boot
+    # (see Server#boot) keeps them.
+    def hmac_states(key)
+      cached = @hmac_states
+      return cached[1] if cached && cached[0] == key
+
+      states = SHA256.hmac_states(key)
+      @hmac_states = [key.dup.freeze, states]
+      states
     end
 
     # The block's time in nanoseconds: IC.time on a canister, the wall clock
@@ -160,6 +170,7 @@ module JuggaloIcp
         load_app(start)
       end
       warm_up if @state == :booted
+      keep_block_random_key
       JuggaloIcp.log("boot total #{clock - start}")
       report(finished) if finished
       self
@@ -186,6 +197,17 @@ module JuggaloIcp
       @state = :failed
       JuggaloIcp.log("boot failed: #{first_line(e)}")
       Array(e.backtrace).first(5).each { |l| JuggaloIcp.log("  #{l}") }
+    end
+
+    # Where block_random will run in plain Ruby, do the key's part of its HMAC
+    # now, in the boot, where it is kept: queries then skip it.
+    def keep_block_random_key
+      key = ENV[JuggaloIcp.block_random_key]
+      return if key.nil? || key.empty? || defined?(::OpenSSL::HMAC)
+
+      JuggaloIcp.hmac_states(key)
+    rescue StandardError => e
+      JuggaloIcp.log("boot: block_random's key: #{first_line(e)}")
     end
 
     def warm_up

@@ -3,8 +3,9 @@
 module JuggaloIcp
   # SHA-256 and HMAC-SHA256 in plain Ruby, for the `minimal` Build, which has
   # neither OpenSSL nor `digest`. Names no standard library and no Encoding
-  # constant. Slow (about 0.35 ms an HMAC on MRI); JuggaloIcp.block_random
-  # uses OpenSSL::HMAC instead wherever OpenSSL is loaded.
+  # constant. Slow: JuggaloIcp.block_random uses OpenSSL::HMAC instead
+  # wherever OpenSSL is loaded, and keeps the key's states (hmac_states)
+  # between calls where it isn't.
   module SHA256
     K = [
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -23,54 +24,76 @@ module JuggaloIcp
     module_function
 
     # The 32-byte digest of a String's bytes.
-    def digest(message)
-      bytes = message.b
-      bits = bytes.bytesize * 8
-      padded = bytes + "\x80".b + ("\x00".b * ((55 - bytes.bytesize) % 64)) + [bits >> 32, bits & MASK].pack("NN")
-      h = H0.dup
-      w = Array.new(64, 0)
-      (0...padded.bytesize).step(64) do |offset|
-        words = padded.byteslice(offset, 64).unpack("N16")
-        16.times { |i| w[i] = words[i] }
-        (16...64).each do |i|
-          x = w[i - 15]
-          y = w[i - 2]
-          s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
-          s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10)
-          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & MASK
-        end
-        a, b, c, d, e, f, g, hh = h
-        64.times do |i|
-          t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) & MASK
-          t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) & MASK
-          hh = g
-          g = f
-          f = e
-          e = (d + t1) & MASK
-          d = c
-          c = b
-          b = a
-          a = (t1 + t2) & MASK
-        end
-        h = [h[0] + a, h[1] + b, h[2] + c, h[3] + d, h[4] + e, h[5] + f, h[6] + g, h[7] + hh].map { |v| v & MASK }
-      end
-      h.pack("N8")
-    end
+    def digest(message) = finish(H0, message.b, 0).pack("N8")
 
     def hexdigest(message) = digest(message).unpack1("H*")
 
     # HMAC-SHA256 (RFC 2104) as 32 bytes.
-    def hmac(key, message)
-      key = key.b
-      key = digest(key) if key.bytesize > BLOCK
-      key += "\x00".b * (BLOCK - key.bytesize)
-      inner = key.bytes.map { |k| k ^ 0x36 }.pack("C*")
-      outer = key.bytes.map { |k| k ^ 0x5c }.pack("C*")
-      digest(outer + digest(inner + message.b))
-    end
+    def hmac(key, message) = hmac_with(hmac_states(key), message)
 
     def hmac_hex(key, message) = hmac(key, message).unpack1("H*")
 
-    def rotr(x, n) = ((x >> n) | (x << (32 - n))) & MASK
+    # The key's part of HMAC, done once: the states after compressing the
+    # padded key XOR ipad and XOR opad. Keep them while the key stays the
+    # same; each HMAC then costs two compressions for a short message, not
+    # seven (a key longer than a block is hashed first).
+    def hmac_states(key)
+      key = key.b
+      key = digest(key) if key.bytesize > BLOCK
+      key += "\x00".b * (BLOCK - key.bytesize)
+      bytes = key.bytes
+      [compress(H0, bytes.map { |k| k ^ 0x36 }.pack("C*")),
+       compress(H0, bytes.map { |k| k ^ 0x5c }.pack("C*"))].freeze
+    end
+
+    # HMAC from hmac_states(key), as 32 bytes.
+    def hmac_with(states, message)
+      inner = finish(states[0], message.b, BLOCK).pack("N8")
+      finish(states[1], inner, BLOCK).pack("N8")
+    end
+
+    # The state after compressing `bytes` and SHA-256's padding onto `state`,
+    # `before` bytes having been compressed already.
+    def finish(state, bytes, before)
+      bits = (before + bytes.bytesize) * 8
+      padded = bytes + "\x80".b + ("\x00".b * ((55 - bytes.bytesize) % 64)) + [bits >> 32, bits & MASK].pack("NN")
+      (0...padded.bytesize).step(64) { |offset| state = compress(state, padded.byteslice(offset, 64)) }
+      state
+    end
+
+    # One 64-byte block onto a state (8 words); returns the new state. The
+    # rotations are written out: on a canister a method call per rotation
+    # costs more than the arithmetic.
+    def compress(state, block)
+      w = block.unpack("N16")
+      i = 16
+      while i < 64
+        x = w[i - 15]
+        y = w[i - 2]
+        s0 = (((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)) & MASK
+        s1 = (((y >> 17) | (y << 15)) ^ ((y >> 19) | (y << 13)) ^ (y >> 10)) & MASK
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & MASK
+        i += 1
+      end
+      a, b, c, d, e, f, g, h = state
+      i = 0
+      while i < 64
+        s1 = (((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))) & MASK
+        t1 = (h + s1 + ((e & f) ^ (~e & g)) + K[i] + w[i]) & MASK
+        s0 = (((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))) & MASK
+        t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) & MASK
+        h = g
+        g = f
+        f = e
+        e = (d + t1) & MASK
+        d = c
+        c = b
+        b = a
+        a = (t1 + t2) & MASK
+        i += 1
+      end
+      [(state[0] + a) & MASK, (state[1] + b) & MASK, (state[2] + c) & MASK, (state[3] + d) & MASK,
+       (state[4] + e) & MASK, (state[5] + f) & MASK, (state[6] + g) & MASK, (state[7] + h) & MASK]
+    end
   end
 end

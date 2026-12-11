@@ -224,6 +224,33 @@ RSpec.describe JuggaloIcp::Server do
       expect(JuggaloIcp.block_random("a", 1)).to eq(expected)
     end
 
+    describe "without OpenSSL, as on minimal" do
+      real_hmac = OpenSSL::HMAC
+
+      before do
+        JuggaloIcp.instance_variable_set(:@hmac_states, nil)
+        hide_const("OpenSSL::HMAC")
+      end
+
+      it "gives OpenSSL's value, and keeps the key's states from the boot" do
+        ENV["BLOCK_RANDOM_KEY"] = "ab" * 64
+        boot
+        expect(JuggaloIcp.instance_variable_get(:@hmac_states)&.first).to eq("ab" * 64)
+        expected = real_hmac.hexdigest("SHA256", "ab" * 64, "1700000000000000000\0x")
+        expect(JuggaloIcp::SHA256).not_to receive(:hmac_states)
+        expect(JuggaloIcp.block_random("x")).to eq(expected)
+      end
+
+      it "notices a changed key" do
+        ENV["BLOCK_RANDOM_KEY"] = "first"
+        boot
+        JuggaloIcp.block_random("x")
+        ENV["BLOCK_RANDOM_KEY"] = "second"
+        expect(JuggaloIcp.block_random("x"))
+          .to eq(real_hmac.hexdigest("SHA256", "second", "1700000000000000000\0x"))
+      end
+    end
+
     it "raises naming the variable when there is no key" do
       boot
       expect { JuggaloIcp.block_random }.to raise_error(JuggaloIcp::NoBlockRandomKey, /ENV\["BLOCK_RANDOM_KEY"\]/)
@@ -245,6 +272,18 @@ RSpec.describe JuggaloIcp::Server do
         .to eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
       expect(sha.hmac_hex("\xaa".b * 131, "Test Using Larger Than Block-Size Key - Hash Key First"))
         .to eq("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+    end
+
+    it "agrees with OpenSSL::HMAC from kept states, for keys shorter than, equal to and longer than a block" do
+      [3, 63, 64, 65, 128, 200].each do |klen|
+        key = (0...klen).map { |i| ((i * 13) % 256).chr }.join
+        states = sha.hmac_states(key)
+        [0, 1, 55, 56, 64, 119, 200].each do |mlen|
+          msg = "m" * mlen
+          expect(sha.hmac_with(states, msg).unpack1("H*"))
+            .to eq(OpenSSL::HMAC.hexdigest("SHA256", key, msg)), "key #{klen}, message #{mlen}"
+        end
+      end
     end
 
     it "agrees with OpenSSL::HMAC on a block_random-shaped message" do

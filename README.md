@@ -129,7 +129,7 @@ Secrets). No key raises `JuggaloIcp::NoBlockRandomKey`. The same block and
 material give the same value, so **it is not for secrets**: node operators
 can read the key, and a caller who dislikes a value can ask again next block.
 It uses `OpenSSL::HMAC` where OpenSSL is loaded, and the gem's plain-Ruby
-SHA-256 on `minimal` (about 0.35 ms a call on MRI).
+SHA-256 on `minimal`, where a call costs tens of millions of instructions.
 
 ### Logs
 
