@@ -172,6 +172,75 @@ RSpec.describe JuggaloIcp::Server do
     end
   end
 
+  describe "an update refused randomness, before the canister has reseeded" do
+    before { stub_const("IC::SecureRandomBlocked", Class.new(StandardError)) }
+
+    def not_yet_seeded
+      { status_code: 503,
+        headers: [["content-type", "text/plain; charset=utf-8"], %w[retry-after 1], %w[cache-control no-store]],
+        body: "the canister has just restarted; try again in a second\n".b, upgrade: nil }
+    end
+
+    it "answers 503 with Retry-After: 1 when the refusal escapes the app, and logs it" do
+      rackup(%(run ->(env) { raise IC::SecureRandomBlocked, "no" }\n))
+      server = boot(settings: { warm_up: false })
+      expect(server.update(req(method: "POST", url: "/visit"))).to eq(not_yet_seeded)
+      expect(logged).to include("juggalo not yet seeded POST /visit: 503, Retry-After 1")
+    end
+
+    it "answers the same when Rails caught it, wrapped, and answered 500" do
+      rackup(<<~RU)
+        run ->(env) {
+          begin
+            begin
+              raise IC::SecureRandomBlocked, "no"
+            rescue => e
+              raise ArgumentError, "wrapped"
+            end
+          rescue => e
+            env["action_dispatch.exception"] = e
+          end
+          [500, {}, ["oops"]]
+        }
+      RU
+      expect(boot(settings: { warm_up: false }).update(req(method: "POST"))).to eq(not_yet_seeded)
+    end
+
+    it "answers the same when Sinatra caught it" do
+      rackup(%(run ->(env) { env["sinatra.error"] = IC::SecureRandomBlocked.new("no"); [500, {}, ["x"]] }\n))
+      expect(boot(settings: { warm_up: false }).update(req(method: "POST"))[:status_code]).to eq(503)
+    end
+
+    it "is a reply, so a write made before the draw is kept" do
+      written = File.join(@root, "written")
+      rackup(%(run ->(env) { File.write(#{written.inspect}, "x"); raise IC::SecureRandomBlocked, "no" }\n))
+      expect(boot(settings: { warm_up: false }).update(req(method: "POST"))[:status_code]).to eq(503)
+      expect(File.exist?(written)).to be(true)
+    end
+
+    it "lets other errors through to trap, and leaves a plain 500 and OpenSSL's errors alone" do
+      rackup(<<~RU)
+        run ->(env) {
+          case env["PATH_INFO"]
+          when "/500" then [500, {}, ["x"]]
+          when "/ssl" then raise OpenSSL::PKey::PKeyError, "IC: refused in a query (ADR-0070)"
+          else raise "boom"
+          end
+        }
+      RU
+      server = boot(settings: { warm_up: false })
+      expect(server.update(req(method: "POST", url: "/500"))[:status_code]).to eq(500)
+      expect { server.update(req(method: "POST", url: "/ssl")) }.to raise_error(OpenSSL::PKey::PKeyError)
+      expect { server.update(req(method: "POST")) }.to raise_error(RuntimeError, "boom")
+      expect(logged.grep(/not yet seeded/)).to be_empty
+    end
+
+    it "answers an update that draws nothing as before" do
+      rackup(HELLO)
+      expect(boot(settings: { warm_up: false }).update(req(method: "POST"))[:body]).to eq("hi update aaaaa-aa.icp0.io".b)
+    end
+  end
+
   describe "#call, the Declared Methods" do
     before { rackup(HELLO) }
 

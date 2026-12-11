@@ -90,6 +90,9 @@ module JuggaloIcp
   class Server
     DEFAULTS = { "rackup" => "config.ru", "warm_up" => "/", "block_random_key" => "BLOCK_RANDOM_KEY" }.freeze
     LOGS = "see icp canister logs"
+    # Where Rails and Sinatra keep an error they caught and answered 500 for.
+    CAUGHT = %w[action_dispatch.exception sinatra.error].freeze
+    NOT_YET_SEEDED = "the canister has just restarted; try again in a second"
     # On a canister this clock is the IC's instruction counter (read in
     # :nanosecond, the counter comes back as is); on MRI, CPU nanoseconds.
     CLOCK = defined?(Process::CLOCK_PROCESS_CPUTIME_ID) ? Process::CLOCK_PROCESS_CPUTIME_ID : Process::CLOCK_MONOTONIC
@@ -134,17 +137,34 @@ module JuggaloIcp
         return upgraded(req, refusal)
       end
       if res[:status_code] >= 500 && seen
-        refusal = %w[action_dispatch.exception sinatra.error].lazy.map { |k| query_refusal(seen[k]) }.find(&:itself)
+        refusal = CAUGHT.lazy.map { |k| query_refusal(seen[k]) }.find(&:itself)
         return upgraded(req, refusal) if refusal
       end
       res
     end
 
-    # http_request_update.
+    # http_request_update. From the end of a boot until the canister's first
+    # raw_rand reply, SecureRandom refuses in updates too (ruby_wasm_builder
+    # 0.16.0); a request that draws then is answered 503 with Retry-After: 1,
+    # not a trap. It is a reply, so what the app wrote before it drew is kept.
     def update(req)
       return unavailable unless @state == :booted
 
-      JuggaloIcp.update(@app, req)
+      seen = nil
+      app = lambda do |env|
+        seen = env
+        @app.call(env)
+      end
+      begin
+        res = JuggaloIcp.update(app, req)
+      rescue StandardError => e
+        raise unless blocked?(e)
+
+        return not_yet_seeded(req)
+      end
+      return not_yet_seeded(req) if res[:status_code] >= 500 && seen && CAUGHT.any? { |k| blocked?(seen[k]) }
+
+      res
     end
 
     # A Declared Method: hands the call to the Handler registered for `name`,
@@ -270,6 +290,16 @@ module JuggaloIcp
         seen += 1
       end
       nil
+    end
+
+    # IC::SecureRandomBlocked, by name, anywhere in the cause chain.
+    def blocked?(error) = query_refusal(error) == "SecureRandomBlocked"
+
+    def not_yet_seeded(req)
+      JuggaloIcp.log("not yet seeded #{req[:method]} #{req[:url]}: 503, Retry-After 1")
+      { status_code: 503,
+        headers: [["content-type", "text/plain; charset=utf-8"], %w[retry-after 1], %w[cache-control no-store]],
+        body: "#{NOT_YET_SEEDED}\n".b, upgrade: nil }
     end
 
     def upgraded(req, refusal)

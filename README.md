@@ -113,6 +113,18 @@ signing) can't be answered by a query. Expect the Server to answer it by an
 update instead, even when your app caught the error and rendered a 500. It
 logs `juggalo upgraded GET /path: SecureRandomBlocked` each time.
 
+### Just after a boot
+
+For about a second after each install or upgrade, until the canister has
+reseeded (ruby_wasm_builder 0.16.0 and later), `SecureRandom` refuses in
+updates too. A request that draws then gets **503 with `Retry-After: 1`**
+("the canister has just restarted; try again in a second"), not an error, and
+the Server logs `juggalo not yet seeded POST /path: 503, Retry-After 1`.
+
+The 503 is a reply, so anything your app wrote before it drew is kept.
+**Draw before you write.** An action that can't should check `IC.seeded?`
+first and answer 503 itself.
+
 ### Block Randomness
 
 `SecureRandom` refuses in a query, and `rand` repeats until the next update.
