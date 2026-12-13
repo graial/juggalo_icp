@@ -294,4 +294,10 @@ canister behind a real gateway can show is played by
 and plays the 0.7.0 `rack_adapter` and `roda_on_minimal` Scripts with its
 `lib/` in place of the Challenges' own copies.
 
+CI (`.github/workflows/test.yml`) runs the specs on Ruby 3.3, which the Base
+Modules carry today, and on 4.0, which ruby_wasm_builder plans to carry
+alongside it from 0.18.0. Both must pass. It also runs them on `head`
+(ruby/ruby's master), weekly as well as on each push, where a failure is
+reported but fails nothing.
+
 MIT licensed.

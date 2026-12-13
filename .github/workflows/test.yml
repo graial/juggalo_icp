@@ -1,0 +1,37 @@
+# The specs on MRI, on the Rubies a canister runs or will run. Ruby 3.3 is
+# what ruby_wasm_builder's Base Modules carry today; 4.0 is planned alongside
+# it from the builder's 0.18.0, so both must pass. head is ruby/ruby's master,
+# run so a change on its way shows up early; it may fail without failing the
+# run. The weekly schedule runs head even when nothing here has changed.
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec:
+    name: Ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.ruby == 'head' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.3", "4.0", "head"]
+    env:
+      # Shows deprecations (chilled strings among them) in the log; it fails nothing.
+      RUBYOPT: -W:deprecated
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - run: bundle exec rake
