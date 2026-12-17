@@ -96,7 +96,9 @@ module JuggaloIcp
   #
   #   config.middleware.insert_before ActionDispatch::DebugExceptions, JuggaloIcp::QuietQueryTraces
   #
-  # Updates are left alone: their traces are logged as the app configured.
+  # A gateway query's log is thrown away anyway; this matters for a replicated
+  # call to http_request (`icp canister call`), whose log is kept. Updates
+  # are left alone: their traces are logged as the app configured.
   class QuietQueryTraces
     KEY = "action_dispatch.debug_exception_log_level"
     DEBUG = 0 # Logger::DEBUG, without requiring logger

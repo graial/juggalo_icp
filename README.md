@@ -134,8 +134,10 @@ update instead, even when your app caught the error and rendered a 500. It
 logs `juggalo upgraded GET /path: SecureRandomBlocked` each time.
 
 Rails has already logged the caught error by then, with its cause and template
-excerpt (about 1 KB a form view). To keep a query's traces out of the canister
-log, put the Server's middleware in Rails' stack:
+excerpt (about 1 KB a form view). A gateway query's log is thrown away, but a
+replicated call to `http_request` (one that `icp canister call` makes, say)
+keeps it. To keep those traces out of the canister log, put the Server's
+middleware in Rails' stack:
 
 ```ruby
 # config/initializers/juggalo_icp.rb
@@ -198,12 +200,10 @@ upgrades, an update it answers 503, and a query's caught 500 (above).
 ### Which method answered: `env["ic.call"]`
 
 The Adapter sets `env["ic.call"]` to `"query"` (from `http_request`) or
-`"update"` (from `http_request_update`). A gateway query keeps no write. The
-IC's docs say it keeps no log line from one either, but on mainnet it does: the
-Rails quickstart's canister log (December 2026) has its `call http_request`
-lines, Rails' traces and the Server's `juggalo upgraded` lines from queries. So
-assume a query's lines are kept. Skipping request logging in a query still
-saves work (about 5.7 M instructions a request in the Rails quickstart):
+`"update"` (from `http_request_update`). The IC keeps no log line, and no
+write, from a gateway query, so skip that work there (about 5.7 M instructions
+a request in the Rails quickstart). One exception: a replicated call to
+`http_request`, such as one `icp canister call` makes, is logged.
 
 ```ruby
 # A Rack middleware: no request logging in queries.
@@ -222,8 +222,8 @@ class QuietQueries
 end
 ```
 
-A query that the IC happens to run in replicated mode still says `"query"`:
-the canister can't tell.
+A query that runs in replicated mode (whose logs the IC does keep) still says
+`"query"`: the canister can't tell.
 
 ## Carrying the Adapter alone
 
