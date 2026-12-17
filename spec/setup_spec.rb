@@ -141,6 +141,20 @@ RSpec.describe JuggaloIcp::Setup do
     expect(setup.notes.last).to start_with("app.rb calls RubyWasmIcInstaller::Canister.boot_finished outside the fence")
   end
 
+  it "reads the methods ic-interface.rb declares on lines of their own, outside other tools' blocks" do
+    source = "#{INTERFACE}query :count, takes: [], returns: Nat64\n  update \"story_add\", takes: []\n# update :commented\n"
+    expect(described_class.declared_in_interface(source)).to eq(%w[visit count story_add])
+  end
+
+  it "writes a line for a method ic-interface.rb declares that the .did doesn't list yet, and says so" do
+    write("app.rb", INSTALLER_APP)
+    write("ic-interface.did", DID)
+    write("ic-interface.rb", "#{INTERFACE}update :icrc37_approve_tokens, takes: [], returns: Nat64\n")
+    notes = setup.notes
+    expect(app_rb).to include("def icrc37_approve_tokens(*args) = SERVER.call(:icrc37_approve_tokens, *args)")
+    expect(notes).to include(start_with("ic-interface.rb declares icrc37_approve_tokens, which ic-interface.did doesn't list yet"))
+  end
+
   describe "check" do
     def check = described_class.new(@dir, check: true, out: StringIO.new).tap { |s| @status = s.check }
 
@@ -173,9 +187,29 @@ RSpec.describe JuggaloIcp::Setup do
       expect(notes).to include("  differs: juggalo_icp/version.rb", "  - def visit_old(*args) = SERVER.call(:visit, *args)")
     end
 
+    it "names every Declared Method app.rb has no method for, as the Base Module would trap on" do
+      setup
+      write("ic-interface.rb", "#{INTERFACE}update :icrc37_approve_tokens, takes: []\nquery :icrc37_max_approvals_per_token_or_collection, takes: []\n")
+      notes = check.notes
+      expect(@status).to eq(1)
+      expect(check.missing).to eq(%w[icrc37_approve_tokens icrc37_max_approvals_per_token_or_collection])
+      expect(notes.last).to eq("app.rb defines no top-level method for 2 Declared Method(s), and the canister would trap " \
+                               "at install: icrc37_approve_tokens, icrc37_max_approvals_per_token_or_collection. " \
+                               "Run `juggalo_icp setup`.")
+      setup
+      expect(check.missing).to be_empty
+      expect(@status).to eq(0)
+    end
+
+    it "doesn't count a method app.rb defines itself, or another tool's, as missing" do
+      expect(check.missing).to eq(%w[visit story_add])
+    end
+
     it "exits with its status from the command line" do
       exe = File.expand_path("../exe/juggalo_icp", __dir__)
       expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(false)
+      out = IO.popen([RbConfig.ruby, exe, "setup", "--check", @dir], &:read)
+      expect(out.lines.last).to include("Declared Method(s)", "visit, story_add")
       setup
       expect(system(RbConfig.ruby, exe, "setup", "--check", @dir, out: File::NULL)).to be(true)
     end

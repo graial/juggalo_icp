@@ -172,6 +172,56 @@ RSpec.describe JuggaloIcp::Server do
     end
   end
 
+  describe "a query's other 500s" do
+    RAILS_500 = <<~RU
+      class Cleaner
+        def clean(trace) = trace.select { |l| l.start_with?("app/") }
+      end
+      run ->(env) {
+        begin
+          raise ArgumentError, "undefined thing\nsecond line"
+        rescue => e
+          e.set_backtrace(["/gems/actionview/base.rb:1", "app/views/books/index.html.erb:3", "app/x.rb:1"])
+          env["action_dispatch.exception"] = e
+          env["action_dispatch.backtrace_cleaner"] = Cleaner.new
+        end
+        [500, {}, ["oops"]]
+      }
+    RU
+
+    it "logs one line: the class, the message's first line and the first app frame" do
+      rackup(RAILS_500)
+      res = boot(settings: { warm_up: false }).query(req(url: "/books"))
+      expect(res[:status_code]).to eq(500)
+      expect(logged.last).to eq("juggalo query GET /books: 500 ArgumentError: undefined thing (app/views/books/index.html.erb:3)")
+    end
+
+    it "logs nothing for a 500 the app didn't record an error for, nor for one an update answered" do
+      rackup(%(run ->(env) { [500, {}, ["x"]] }\n), "plain.ru")
+      boot(settings: { warm_up: false, rackup: "plain.ru" }).query(req)
+      rackup(RAILS_500)
+      boot(settings: { warm_up: false }).update(req(method: "POST"))
+      expect(logged.grep(/juggalo query/)).to be_empty
+    end
+
+    it "logs only the upgrade for a refusal" do
+      stub_const("IC::SecureRandomBlocked", Class.new(StandardError))
+      rackup(%(run ->(env) { env["action_dispatch.exception"] = IC::SecureRandomBlocked.new("no"); [500, {}, []] }\n))
+      boot(settings: { warm_up: false }).query(req(url: "/books/new"))
+      expect(logged.grep(/juggalo (query|upgraded)/)).to eq(["juggalo upgraded GET /books/new: SecureRandomBlocked"])
+    end
+  end
+
+  describe JuggaloIcp::QuietQueryTraces do
+    it "lowers Rails' trace level to DEBUG in a query, and leaves an update's alone" do
+      seen = {}
+      app = described_class.new(->(env) { seen[env["ic.call"]] = env[described_class::KEY]; [200, {}, []] })
+      app.call({ "ic.call" => "query", described_class::KEY => 4 })
+      app.call({ "ic.call" => "update", described_class::KEY => 4 })
+      expect(seen).to eq("query" => 0, "update" => 4)
+    end
+  end
+
   describe "an update refused randomness, before the canister has reseeded" do
     before { stub_const("IC::SecureRandomBlocked", Class.new(StandardError)) }
 

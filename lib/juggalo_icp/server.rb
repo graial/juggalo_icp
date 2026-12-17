@@ -87,6 +87,30 @@ module JuggaloIcp
     end
   end
 
+  # A Rack middleware for Rails: in a query, Rails' DebugExceptions logs the
+  # error it caught at DEBUG instead of its configured level (FATAL, or ERROR
+  # from 7.1's defaults), so a refused query no longer costs a full trace in
+  # the canister log. The Server logs one line for each instead (Server#query).
+  # Rails merges its own level into the env before its stack runs, so this has
+  # to be inside the stack:
+  #
+  #   config.middleware.insert_before ActionDispatch::DebugExceptions, JuggaloIcp::QuietQueryTraces
+  #
+  # Updates are left alone: their traces are logged as the app configured.
+  class QuietQueryTraces
+    KEY = "action_dispatch.debug_exception_log_level"
+    DEBUG = 0 # Logger::DEBUG, without requiring logger
+
+    def initialize(app)
+      @app = app
+    end
+
+    def call(env)
+      env[KEY] = DEBUG if env["ic.call"] == "query"
+      @app.call(env)
+    end
+  end
+
   class Server
     DEFAULTS = { "rackup" => "config.ru", "warm_up" => "/", "block_random_key" => "BLOCK_RANDOM_KEY" }.freeze
     LOGS = "see icp canister logs"
@@ -139,6 +163,8 @@ module JuggaloIcp
       if res[:status_code] >= 500 && seen
         refusal = CAUGHT.lazy.map { |k| query_refusal(seen[k]) }.find(&:itself)
         return upgraded(req, refusal) if refusal
+
+        caught_in_query(req, res, seen)
       end
       res
     end
@@ -300,6 +326,27 @@ module JuggaloIcp
       { status_code: 503,
         headers: [["content-type", "text/plain; charset=utf-8"], %w[retry-after 1], %w[cache-control no-store]],
         body: "#{NOT_YET_SEEDED}\n".b, upgrade: nil }
+    end
+
+    # A query's 500 that the app caught, other than a refusal: one line, with
+    # the error's class, the first line of its message and its first app
+    # frame (Rails' backtrace cleaner's first line where there is one). With
+    # QuietQueryTraces in the stack, this is the only line that query logs.
+    def caught_in_query(req, res, env)
+      error = CAUGHT.lazy.map { |k| env[k] }.find { |e| e.is_a?(Exception) }
+      return unless error
+
+      frame = app_frame(error, env["action_dispatch.backtrace_cleaner"])
+      line = "query #{req[:method]} #{req[:url]}: #{res[:status_code]} #{first_line(error)[0, 300]}"
+      JuggaloIcp.log(frame ? "#{line} (#{frame})" : line)
+    rescue StandardError
+      nil
+    end
+
+    def app_frame(error, cleaner)
+      trace = Array(error.backtrace)
+      cleaned = cleaner.respond_to?(:clean) ? Array(cleaner.clean(trace)) : []
+      cleaned.first || trace.find { |l| !l.match?(%r{/(gems|vendor|rubygems|ruby/\d)[/.]}) } || trace.first
     end
 
     def upgraded(req, refusal)

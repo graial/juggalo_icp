@@ -9,12 +9,16 @@ module JuggaloIcp
   # 2. Writes the fence in app.rb, between FENCE_START and FENCE_END, and
   #    nothing outside it. With the Installer's names when app.rb shows the
   #    Installer outside the fence (INSTALLER_SIGNS); else a neutral fence.
-  # 3. In the fence, one line per method of ic-interface.did's service, except
-  #    the gateway's two, any method app.rb defines outside the fence, and any
-  #    method another tool declares in its own marked block in ic-interface.rb
-  #    (`# >>> tool` ... `# <<< tool`), such as the Installer's.
+  # 3. In the fence, one line per method of ic-interface.did's service, and
+  #    per `update :name` / `query :name` line of ic-interface.rb that the .did
+  #    doesn't list yet (0.3.6), except the gateway's two, any method app.rb
+  #    defines outside the fence, and any method another tool declares in its
+  #    own marked block in ic-interface.rb (`# >>> tool` ... `# <<< tool`),
+  #    such as the Installer's.
   #
-  # `check` writes nothing and returns 0 when all is current, else 1.
+  # `check` writes nothing and returns 0 when all is current, else 1. When a
+  # Declared Method has no top-level method in app.rb (the Base Module traps
+  # at install for that), its last line names them all (0.3.6).
   class Setup
     FENCE_START = "# >>> juggalo_icp"
     FENCE_END = "# <<< juggalo_icp"
@@ -61,7 +65,22 @@ module JuggaloIcp
     def check
       run
       note(@changes.zero? ? "setup is current in #{rel(@dir)}" : "setup would change #{@changes} thing(s)")
-      @changes.zero? ? 0 : 1
+      unless missing.empty?
+        note("app.rb defines no top-level method for #{missing.size} Declared Method(s), " \
+             "and the canister would trap at install: #{missing.join(', ')}. Run `juggalo_icp setup`.")
+      end
+      @changes.zero? && missing.empty? ? 0 : 1
+    end
+
+    # The Declared Methods app.rb (fence or not) defines no top-level method
+    # for, as it is on disk: what the Base Module would trap on at install.
+    # Not the gateway's two (http_gateway's), nor other tools' (their blocks).
+    def missing
+      @missing ||= begin
+        source = read_text(app_rb)
+        others = File.file?(interface_rb) ? self.class.declared_by_others(read_text(interface_rb)) : {}
+        (declared - others.keys).reject { |name| source.match?(/^def\s+(self\.)?#{Regexp.escape(name)}\b/) }
+      end
     end
 
     def app_rb = File.join(@dir, "app.rb")
@@ -110,6 +129,14 @@ module JuggaloIcp
       found
     end
 
+    # The methods ic-interface.rb declares on lines of their own, `update :name`
+    # or `query :name`, outside every tool's marked block. Read, not evaluated:
+    # a method declared any other way is found in the .did only.
+    def self.declared_in_interface(interface_source)
+      rest = interface_source.gsub(/^# >>> ([\w.-]+)[^\n]*\n.*?^# <<< \1\b[^\n]*/m, "")
+      rest.scan(/^\s*(?:update|query)\s+(?::|")(\w+)/).flatten.uniq
+    end
+
     # The first sign of the Installer in app.rb outside the fence, or nil.
     def self.installer_sign(source) = INSTALLER_SIGNS.find { |sign| outside(source).include?(sign) }
 
@@ -152,12 +179,21 @@ module JuggaloIcp
 
     private
 
+    # The .did's methods, then any ic-interface.rb declares that the .did
+    # doesn't list yet (it is rewritten only when the packer writes it).
     def declared
-      unless File.file?(did)
-        note("no ic-interface.did beside app.rb: no declared methods written")
-        return []
+      @declared ||= begin
+        from_did = File.file?(did) ? self.class.methods_of(read_text(did)) : []
+        from_rb = File.file?(interface_rb) ? self.class.declared_in_interface(read_text(interface_rb)) : []
+        newer = from_rb - from_did - GATEWAY
+        if !File.file?(did)
+          note("no ic-interface.did beside app.rb: #{newer.empty? ? 'no declared methods written' : 'methods taken from ic-interface.rb'}")
+        elsif !newer.empty?
+          note("ic-interface.rb declares #{newer.join(', ')}, which ic-interface.did doesn't list yet; " \
+               "writing them too (the packer rewrites the .did)")
+        end
+        (from_did | from_rb) - GATEWAY
       end
-      self.class.methods_of(read_text(did)) - GATEWAY
     end
 
     def vendor

@@ -24,9 +24,10 @@
 # authority, path and query only.
 #
 # env["ic.call"] says which of the gateway's methods is answering: "query"
-# (http_request, whose writes and logs the IC throws away) or "update"
+# (http_request, whose writes the IC throws away) or "update"
 # (http_request_update). A query the IC happens to run in replicated mode still
-# says "query": the module can't tell (0.3.0).
+# says "query": the module can't tell (0.3.0). A query's log lines may be kept:
+# on mainnet they were, in December 2026 (0.3.6).
 #
 # The Server, which boots an app from its rackup file and answers for it, is
 # `require "juggalo_icp/server"`; this file stays the adapter alone.

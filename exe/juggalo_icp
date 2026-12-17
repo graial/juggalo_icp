@@ -4,7 +4,8 @@
 # juggalo_icp setup [--dry-run | --check] [DIR]
 #   Vendors this gem beside app.rb and writes its fence there. DIR holds
 #   app.rb (default: backend/, else backend/app/). --dry-run prints what it
-#   would do; --check writes nothing and exits 1 if anything is out of date.
+#   would do; --check writes nothing and exits 1 if anything is out of date,
+#   its last line naming any Declared Method app.rb has no method for.
 require_relative "../lib/juggalo_icp/version"
 require_relative "../lib/juggalo_icp/setup"
 

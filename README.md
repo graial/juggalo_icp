@@ -37,6 +37,24 @@ juggalo_icp setup            # or: juggalo_icp setup --dry-run path/to/dir
 juggalo_icp setup --check    # exits 1 if vendor/ or the fence is out of date
 ```
 
+**Run `setup --check` before every pack.** A method declared in
+`ic-interface.rb` with no line in the fence passes everything on the host and
+then traps the install (`ic-interface.rb declares X, and app.rb defines no
+top-level method X`). `--check` exits 1 and names every such method on its last
+line, so a Rakefile can chain it:
+
+```ruby
+task :pack do
+  sh "juggalo_icp setup --check" # stops here, naming what the fence lacks
+  # ... then your pack step
+end
+```
+
+The vendored copy holds only the canister half, so a host-side probe can't call
+`setup` from there. From the gem on the host it can:
+`JuggaloIcp::Setup.new(dir, check: true, out: StringIO.new).missing` lists the
+Declared Methods `app.rb` has no top-level method for.
+
 `setup` works in the directory that holds `app.rb` (`backend/`, else
 `backend/app/`, else the one you name). It's safe to run again, after every
 upgrade of the gem:
@@ -67,7 +85,9 @@ upgrade of the gem:
    change it, copy the fence's lines outside the markers and delete the
    markers. If `app.rb` calls `boot_finished` itself, `setup` says so: the
    fence's block calls it now.
-3. It writes one line per method of `ic-interface.did`'s `service`, except
+3. It writes one line per method of `ic-interface.did`'s `service` (and per
+   `update :name` / `query :name` line of `ic-interface.rb` that the `.did`
+   doesn't list yet, saying so), except
    the gateway's two, any method `app.rb` already defines outside the fence,
    and any method another tool declares in its own marked block of
    `ic-interface.rb` (such as the Installer's `install_*`). It prints each
@@ -113,6 +133,29 @@ signing) can't be answered by a query. Expect the Server to answer it by an
 update instead, even when your app caught the error and rendered a 500. It
 logs `juggalo upgraded GET /path: SecureRandomBlocked` each time.
 
+Rails has already logged the caught error by then, with its cause and template
+excerpt (about 1 KB a form view). To keep a query's traces out of the canister
+log, put the Server's middleware in Rails' stack:
+
+```ruby
+# config/initializers/juggalo_icp.rb
+if defined?(JuggaloIcp::QuietQueryTraces) # on the canister, not under `rails s`
+  Rails.application.config.middleware.insert_before ActionDispatch::DebugExceptions, JuggaloIcp::QuietQueryTraces
+end
+```
+
+In a query it sets `env["action_dispatch.debug_exception_log_level"]` to
+DEBUG, so the trace is dropped under a production log level. (Rails merges its
+configured level into the env before its stack runs, so the Server can't set it
+from outside.) The Server then logs one line for every 500 a query answers with
+an error Rails or Sinatra caught, other than a refusal:
+
+```
+juggalo query GET /books: 500 ActionView::Template::Error: undefined method 'title' (app/views/books/index.html.erb:3)
+```
+
+An update's traces are logged as your app configured.
+
 ### Just after a boot
 
 For about a second after each install or upgrade, until the canister has
@@ -149,13 +192,18 @@ Every line the Server writes is one `$stdout.write`, starting `juggalo`, so
 it's one canister log record and `grep juggalo` finds them. The boot logs
 `juggalo boot rack|app|warm_up|total <n>`, where `n` is instructions on a
 canister (the IC's counter, behind `Process::CLOCK_PROCESS_CPUTIME_ID`) and
-CPU nanoseconds on MRI. The Server logs no requests.
+CPU nanoseconds on MRI. Of requests, the Server logs only a query it
+upgrades, an update it answers 503, and a query's caught 500 (above).
 
 ### Which method answered: `env["ic.call"]`
 
 The Adapter sets `env["ic.call"]` to `"query"` (from `http_request`) or
-`"update"` (from `http_request_update`). The IC keeps no log line, and no
-write, from a gateway query, so skip that work there:
+`"update"` (from `http_request_update`). A gateway query keeps no write. The
+IC's docs say it keeps no log line from one either, but on mainnet it does: the
+Rails quickstart's canister log (December 2026) has its `call http_request`
+lines, Rails' traces and the Server's `juggalo upgraded` lines from queries. So
+assume a query's lines are kept. Skipping request logging in a query still
+saves work (about 5.7 M instructions a request in the Rails quickstart):
 
 ```ruby
 # A Rack middleware: no request logging in queries.
@@ -174,8 +222,8 @@ class QuietQueries
 end
 ```
 
-A query that the IC happens to run in replicated mode (whose logs it does
-keep) still says `"query"`: the canister can't tell.
+A query that the IC happens to run in replicated mode still says `"query"`:
+the canister can't tell.
 
 ## Carrying the Adapter alone
 
@@ -267,13 +315,26 @@ magic comment: `minimal` knows only `utf-8`, `us-ascii` and `ascii-8bit` by
 those names, and Rack 3.1's `rack/utils.rb` says `# encoding: binary`, which
 traps the install. Change that word to `ascii-8bit`.
 
+## Certified responses
+
+The Server certifies nothing itself; ruby_wasm_builder does
+(`http_gateway certification: :verified`, from 0.11.0). Its `on_visit: true`
+(from 0.12.0) certifies a page when it is first visited, through the Server's
+`http_request`: that works on mainnet (confirmed December 2026). Keep a
+certified page's reply the same on every render: no `SecureRandom` (it would
+be upgraded), no per-reply headers such as `x-request-id` or a new session's
+`set-cookie`, and no per-session CSRF tags. Call `IC::HTTP.uncertify` in the
+update that changes the page. To certify at boot instead, write
+`IC::HTTP.certify "/" if SERVER.state == :booted` below juggalo_icp's fence in
+`app.rb`; nothing inside `Server.boot` can, since `http_request` isn't defined
+yet.
+
+Without certification, the gateway refuses a plain query's reply on the
+certified domain (`<id>.icp0.io`) and serves it on `<id>.raw.icp0.io`; an
+upgraded request is served on either.
+
 ## Not yet
 
-- **Certified responses.** Until the canister certifies its replies, the
-  gateway refuses a plain query's reply on the certified domain
-  (`<id>.icp0.io`) and serves it on `<id>.raw.icp0.io`. An upgraded request is
-  served on either. So a public page is served raw, or by upgrading every
-  `GET` (one update per page view).
 - File uploads (Tempfile) and streaming responses.
 
 ## Development
