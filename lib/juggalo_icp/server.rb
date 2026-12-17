@@ -13,7 +13,9 @@
 #   def visit(*args) = SERVER.call(:visit, *args)
 #
 # Nothing in the boot raises. Every line it logs is one $stdout.write that
-# starts with "juggalo", so each is one canister log record.
+# starts with "juggalo", so each is one canister log record. On a canister
+# the record carries no newline of its own (one would show as an empty
+# record after it); elsewhere it ends with one, so a terminal reads lines.
 require_relative "../juggalo_icp"
 require_relative "sha256"
 
@@ -45,6 +47,10 @@ module JuggaloIcp
     # NUL) as hex. The same block and material give the same value. For
     # shuffles and sampling in a query, never for secrets: node operators can
     # read the key, and a caller can try again next block.
+    #
+    # Computed by the first of: the builder's IC.hmac_sha256 (native, from
+    # ruby_wasm_builder 0.17.0, on every Build), OpenSSL::HMAC, and the
+    # plain-Ruby SHA256 from the key's kept states. All give the same value.
     def block_random(*material)
       name = @block_random_key
       key = ENV[name]
@@ -54,6 +60,7 @@ module JuggaloIcp
       end
 
       message = [block_time, *material].join("\0")
+      return ::IC.hmac_sha256(key, message).unpack1("H*") if native_hmac?
       return ::OpenSSL::HMAC.hexdigest("SHA256", key, message) if defined?(::OpenSSL::HMAC)
 
       SHA256.hmac_with(hmac_states(key), message).unpack1("H*")
@@ -71,6 +78,9 @@ module JuggaloIcp
       states
     end
 
+    # Whether the builder offers IC.hmac_sha256 (ruby_wasm_builder 0.17.0 on).
+    def native_hmac? = defined?(::IC) && ::IC.respond_to?(:hmac_sha256)
+
     # The block's time in nanoseconds: IC.time on a canister, the wall clock
     # elsewhere.
     def block_time
@@ -79,9 +89,10 @@ module JuggaloIcp
       Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
     end
 
-    # One log record: one write, one line, starting "juggalo".
+    # One log record: one write, one line, starting "juggalo". No trailing
+    # newline on a canister (wasm), where each write is already a record.
     def log(line)
-      $stdout.write("juggalo #{line}\n")
+      $stdout.write(RUBY_PLATFORM.include?("wasm") ? "juggalo #{line}" : "juggalo #{line}\n")
     rescue StandardError
       nil
     end
@@ -251,7 +262,7 @@ module JuggaloIcp
     # now, in the boot, where it is kept: queries then skip it.
     def keep_block_random_key
       key = ENV[JuggaloIcp.block_random_key]
-      return if key.nil? || key.empty? || defined?(::OpenSSL::HMAC)
+      return if key.nil? || key.empty? || JuggaloIcp.native_hmac? || defined?(::OpenSSL::HMAC)
 
       JuggaloIcp.hmac_states(key)
     rescue StandardError => e

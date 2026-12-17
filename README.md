@@ -185,13 +185,18 @@ random bytes as hex, drawn at install (ruby_wasm_ic_installer's Drawn
 Secrets). No key raises `JuggaloIcp::NoBlockRandomKey`. The same block and
 material give the same value, so **it is not for secrets**: node operators
 can read the key, and a caller who dislikes a value can ask again next block.
-It uses `OpenSSL::HMAC` where OpenSSL is loaded, and the gem's plain-Ruby
-SHA-256 on `minimal`, where a call costs tens of millions of instructions.
+It uses the builder's native `IC.hmac_sha256` where it exists
+(ruby_wasm_builder 0.17.0 on, every Build: about 0.24 M instructions a
+call), else `OpenSSL::HMAC` where OpenSSL is loaded, else the gem's
+plain-Ruby SHA-256 (older `minimal` Releases: about 40 M a call). All three
+give the same value.
 
 ### Logs
 
 Every line the Server writes is one `$stdout.write`, starting `juggalo`, so
-it's one canister log record and `grep juggalo` finds them. The boot logs
+it's one canister log record and `grep juggalo` finds them. On a canister
+the write carries no trailing newline (the record is the line); on MRI it
+does. The boot logs
 `juggalo boot rack|app|warm_up|total <n>`, where `n` is instructions on a
 canister (the IC's counter, behind `Process::CLOCK_PROCESS_CPUTIME_ID`) and
 CPU nanoseconds on MRI. Of requests, the Server logs only a query it

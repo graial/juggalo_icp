@@ -322,6 +322,19 @@ RSpec.describe JuggaloIcp::Server do
     end
   end
 
+  describe "JuggaloIcp.log" do
+    it "ends each record with a newline on MRI" do
+      JuggaloIcp.log("one")
+      expect(@log.string).to eq("juggalo one\n")
+    end
+
+    it "writes no trailing newline on a canister, where the write is the record" do
+      stub_const("RUBY_PLATFORM", "wasm32-wasi")
+      expect($stdout).to receive(:write).with("juggalo one").once
+      JuggaloIcp.log("one")
+    end
+  end
+
   describe "JuggaloIcp.block_random" do
     before do
       rackup(HELLO)
@@ -367,6 +380,34 @@ RSpec.describe JuggaloIcp::Server do
         ENV["BLOCK_RANDOM_KEY"] = "second"
         expect(JuggaloIcp.block_random("x"))
           .to eq(real_hmac.hexdigest("SHA256", "second", "1700000000000000000\0x"))
+      end
+    end
+
+    describe "with the builder's IC.hmac_sha256 (0.17.0 on)" do
+      before do
+        JuggaloIcp.instance_variable_set(:@hmac_states, nil)
+        stub_const("IC", Module.new {
+          def self.time = 1_700_000_000_000_000_000
+          def self.hmac_sha256(key, message) = OpenSSL::HMAC.digest("SHA256", key, message)
+        })
+      end
+
+      it "uses it ahead of OpenSSL and the plain-Ruby fallback, for the same value" do
+        ENV["BLOCK_RANDOM_KEY"] = "cd" * 64
+        boot
+        expected = OpenSSL::HMAC.hexdigest("SHA256", "cd" * 64, "1700000000000000000\0y")
+        expect(IC).to receive(:hmac_sha256).with("cd" * 64, "1700000000000000000\0y").and_call_original
+        expect(OpenSSL::HMAC).not_to receive(:hexdigest)
+        expect(JuggaloIcp::SHA256).not_to receive(:hmac_with)
+        expect(JuggaloIcp.block_random("y")).to eq(expected)
+      end
+
+      it "keeps no key states at boot, even without OpenSSL" do
+        hide_const("OpenSSL::HMAC")
+        ENV["BLOCK_RANDOM_KEY"] = "cd" * 64
+        expect(JuggaloIcp::SHA256).not_to receive(:hmac_states)
+        boot
+        expect(JuggaloIcp.instance_variable_get(:@hmac_states)).to be_nil
       end
     end
 

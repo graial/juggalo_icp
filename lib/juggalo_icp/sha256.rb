@@ -3,9 +3,9 @@
 module JuggaloIcp
   # SHA-256 and HMAC-SHA256 in plain Ruby, for the `minimal` Build, which has
   # neither OpenSSL nor `digest`. Names no standard library and no Encoding
-  # constant. Slow: JuggaloIcp.block_random uses OpenSSL::HMAC instead
-  # wherever OpenSSL is loaded, and keeps the key's states (hmac_states)
-  # between calls where it isn't.
+  # constant. Slow: JuggaloIcp.block_random uses the builder's
+  # IC.hmac_sha256 where it exists, then OpenSSL::HMAC, and keeps the key's
+  # states (hmac_states) between calls where it falls back to this.
   module SHA256
     K = [
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
