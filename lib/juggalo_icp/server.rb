@@ -130,6 +130,11 @@ module JuggaloIcp
     # Where Rails and Sinatra keep an error they caught and answered 500 for.
     CAUGHT = %w[action_dispatch.exception sinatra.error].freeze
     NOT_YET_SEEDED = "the canister has just restarted; try again in a second"
+    # Past this many seconds since the boot, "just restarted" is no longer
+    # true (0.3.10): the reseed's raw_rand isn't getting through, most often
+    # because the balance is too close to the freezing threshold for an
+    # outgoing call. The 503 then says how long, and asks for 30 seconds.
+    STARVED_AFTER = 30
     # On a canister this clock is the IC's instruction counter (read in
     # :nanosecond, the counter comes back as is); on MRI, CPU nanoseconds.
     CLOCK = defined?(Process::CLOCK_PROCESS_CPUTIME_ID) ? Process::CLOCK_PROCESS_CPUTIME_ID : Process::CLOCK_MONOTONIC
@@ -223,6 +228,7 @@ module JuggaloIcp
 
     def boot(&finished)
       start = clock
+      @booted_at = Time.now
       if @root.nil?
         @state = :empty
         JuggaloIcp.log("boot: no root, nothing installed yet")
@@ -352,10 +358,23 @@ module JuggaloIcp
     NOT_SEEDED_BY_OPENSSL = "refused before the canister's first raw_rand reply"
 
     def not_yet_seeded(req)
-      JuggaloIcp.log("not yet seeded #{req[:method]} #{req[:url]}: 503, Retry-After 1")
+      waited = @booted_at ? (Time.now - @booted_at).to_i : 0
+      if waited < STARVED_AFTER
+        JuggaloIcp.log("not yet seeded #{req[:method]} #{req[:url]}: 503, Retry-After 1")
+        return seeded_reply("1", NOT_YET_SEEDED)
+      end
+
+      JuggaloIcp.log("not yet seeded #{req[:method]} #{req[:url]}: 503, Retry-After 30 (#{waited}s since the boot: " \
+                     "the reseed's raw_rand isn't getting through; a balance close to the freezing threshold refuses " \
+                     "outgoing calls: check icp canister status, and top up)")
+      seeded_reply("30", "the canister is still waiting for randomness from the IC, #{waited} seconds after it " \
+                         "restarted; try again later")
+    end
+
+    def seeded_reply(retry_after, text)
       { status_code: 503,
-        headers: [["content-type", "text/plain; charset=utf-8"], %w[retry-after 1], %w[cache-control no-store]],
-        body: "#{NOT_YET_SEEDED}\n".b, upgrade: nil }
+        headers: [["content-type", "text/plain; charset=utf-8"], ["retry-after", retry_after], %w[cache-control no-store]],
+        body: "#{text}\n".b, upgrade: nil }
     end
 
     # A query's 500 that the app caught, other than a refusal: one line, with

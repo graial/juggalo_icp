@@ -289,6 +289,27 @@ RSpec.describe JuggaloIcp::Server do
       expect(logged).to include("juggalo not yet seeded POST /books/1: 503, Retry-After 1")
     end
 
+    it "says how long it has waited, and asks for 30 seconds, once the boot is 30 seconds past (0.3.10)" do
+      rackup(%(run ->(env) { raise IC::SecureRandomBlocked, "no" }\n))
+      booted = Time.at(1_766_000_000)
+      allow(Time).to receive(:now).and_return(booted)
+      server = boot(settings: { warm_up: false })
+      allow(Time).to receive(:now).and_return(booted + 29)
+      expect(server.update(req(method: "POST", url: "/visit"))).to eq(not_yet_seeded)
+      allow(Time).to receive(:now).and_return(booted + 780)
+      expect(server.update(req(method: "POST", url: "/visit"))).to eq(
+        status_code: 503,
+        headers: [["content-type", "text/plain; charset=utf-8"], %w[retry-after 30], %w[cache-control no-store]],
+        body: "the canister is still waiting for randomness from the IC, 780 seconds after it restarted; try again later\n".b,
+        upgrade: nil
+      )
+      expect(logged).to include(
+        "juggalo not yet seeded POST /visit: 503, Retry-After 30 (780s since the boot: the reseed's raw_rand isn't " \
+        "getting through; a balance close to the freezing threshold refuses outgoing calls: check icp canister status, " \
+        "and top up)"
+      )
+    end
+
     it "is a reply, so a write made before the draw is kept" do
       written = File.join(@root, "written")
       rackup(%(run ->(env) { File.write(#{written.inspect}, "x"); raise IC::SecureRandomBlocked, "no" }\n))

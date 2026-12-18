@@ -167,6 +167,17 @@ encrypted cookie's IV is such a draw). A request that draws then gets **503 with
 ("the canister has just restarted; try again in a second"), not an error, and
 the Server logs `juggalo not yet seeded POST /path: 503, Retry-After 1`.
 
+**When the reseed doesn't come.** If the canister still isn't seeded 30
+seconds after its boot, the reseed's `raw_rand` call isn't getting through.
+Most often the balance is too close to the freezing threshold for an
+outgoing call: an upgrade that grew memory raised the threshold, for example.
+From 0.3.10 the 503 then says how long it has waited ("the canister is still
+waiting for randomness from the IC, 780 seconds after it restarted; try
+again later") and sends `Retry-After: 30`. The log says
+`... 503, Retry-After 30 (780s since the boot: the reseed's raw_rand isn't
+getting through; ... check icp canister status, and top up)`. The visitor
+isn't told about cycles; only the log says that.
+
 The 503 is a reply, so anything your app wrote before it drew is kept.
 **Draw before you write.** An action that can't should check `IC.seeded?`
 first and answer 503 itself.
