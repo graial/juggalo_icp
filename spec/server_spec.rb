@@ -261,6 +261,34 @@ RSpec.describe JuggaloIcp::Server do
       expect(boot(settings: { warm_up: false }).update(req(method: "POST"))[:status_code]).to eq(503)
     end
 
+    it "answers the same for OpenSSL's refusal before the first raw_rand reply" do
+      rackup(<<~RU)
+        run ->(env) {
+          error = OpenSSL::Cipher::CipherError.new(
+            "IC: refused before the canister's first raw_rand reply after a boot; see IC.seeded? (ADR-0070)"
+          )
+          case env["PATH_INFO"]
+          when "/raised" then raise error
+          else
+            begin
+              begin
+                raise error
+              rescue => e
+                raise ArgumentError, "wrapped"
+              end
+            rescue => e
+              env["action_dispatch.exception"] = e
+            end
+            [500, {}, ["oops"]]
+          end
+        }
+      RU
+      server = boot(settings: { warm_up: false })
+      expect(server.update(req(method: "POST", url: "/raised"))).to eq(not_yet_seeded)
+      expect(server.update(req(method: "POST", url: "/books/1"))).to eq(not_yet_seeded)
+      expect(logged).to include("juggalo not yet seeded POST /books/1: 503, Retry-After 1")
+    end
+
     it "is a reply, so a write made before the draw is kept" do
       written = File.join(@root, "written")
       rackup(%(run ->(env) { File.write(#{written.inspect}, "x"); raise IC::SecureRandomBlocked, "no" }\n))

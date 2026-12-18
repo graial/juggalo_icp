@@ -162,7 +162,8 @@ An update's traces are logged as your app configured.
 
 For about a second after each install or upgrade, until the canister has
 reseeded (ruby_wasm_builder 0.16.0 and later), `SecureRandom` refuses in
-updates too. A request that draws then gets **503 with `Retry-After: 1`**
+updates too, and on `full` so does OpenSSL (0.17.2 and later; in Rails, an
+encrypted cookie's IV is such a draw). A request that draws then gets **503 with `Retry-After: 1`**
 ("the canister has just restarted; try again in a second"), not an error, and
 the Server logs `juggalo not yet seeded POST /path: 503, Retry-After 1`.
 

@@ -184,7 +184,8 @@ module JuggaloIcp
 
     # http_request_update. From the end of a boot until the canister's first
     # raw_rand reply, SecureRandom refuses in updates too (ruby_wasm_builder
-    # 0.16.0); a request that draws then is answered 503 with Retry-After: 1,
+    # 0.16.0), and so does OpenSSL on `full` (0.17.2); a request that draws
+    # then is answered 503 with Retry-After: 1,
     # not a trap. It is a reply, so what the app wrote before it drew is kept.
     def update(req)
       return unavailable unless @state == :booted
@@ -331,8 +332,24 @@ module JuggaloIcp
       nil
     end
 
-    # IC::SecureRandomBlocked, by name, anywhere in the cause chain.
-    def blocked?(error) = query_refusal(error) == "SecureRandomBlocked"
+    # Not yet seeded, anywhere in the cause chain: IC::SecureRandomBlocked,
+    # or on `full` (ruby_wasm_builder 0.17.2 on) OpenSSL's refusal of a draw
+    # before the boot's first raw_rand reply. Both by name and message, so
+    # the Server loads where IC and OpenSSL are not defined.
+    def blocked?(error)
+      seen = 0
+      while error && seen < 10
+        names = error.class.ancestors.map(&:name)
+        return true if names.include?("IC::SecureRandomBlocked")
+        return true if names.include?("OpenSSL::OpenSSLError") && error.message.to_s.include?(NOT_SEEDED_BY_OPENSSL)
+
+        error = error.cause
+        seen += 1
+      end
+      false
+    end
+
+    NOT_SEEDED_BY_OPENSSL = "refused before the canister's first raw_rand reply"
 
     def not_yet_seeded(req)
       JuggaloIcp.log("not yet seeded #{req[:method]} #{req[:url]}: 503, Retry-After 1")
